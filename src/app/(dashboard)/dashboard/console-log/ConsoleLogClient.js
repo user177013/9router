@@ -3,7 +3,7 @@
 import { useState, useEffect, useLayoutEffect, useRef } from "react";
 import { Card, Button } from "@/shared/components";
 import { CONSOLE_LOG_CONFIG } from "@/shared/constants/config";
-import { topmostAnchor } from "@/shared/utils/scrollFollow";
+import { topmostAnchor, isPinnedToBottom } from "@/shared/utils/scrollFollow";
 
 const LOG_LEVEL_COLORS = {
   LOG: "text-green-400",
@@ -33,12 +33,15 @@ function colorLine(line) {
  * and the scroll container would otherwise let the visible window slide down
  * a line per entry while the reader is copying (#3838 follow-up).
  *
- * The viewport is anchored to "the stable id of the topmost visible line plus
- * how far the viewport top sits inside that line" and re-pinned after every
- * re-layout. The anchor is only ever read back against the container, so it is
- * independent of the current `scrollTop` and survives both bottom appends (a
- * no-op) and top trims (compensated). New entries therefore never pull the
- * reader in; they surface only when the reader scrolls to the bottom.
+ * Two pinning strategies, chosen by where the reader sits. Idling at the very
+ * bottom means "follow the live tail": new lines and top-trims keep the view
+ * glued to the newest line. Anywhere else, the viewport is anchored to "the
+ * stable id of the topmost visible line plus how far the viewport top sits
+ * inside that line" and re-pinned after every re-layout. The anchor is only
+ * ever read back against the container, so it is independent of the current
+ * `scrollTop` and survives both bottom appends (a no-op) and top trims
+ * (compensated). Scrolling up out of the bottom releases the tail-follow and
+ * switches to the anchor; scrolling back down re-engages it.
  *
  * Preconditions: each log line is a string appended in arrival order; the cap
  * comes from `CONSOLE_LOG_CONFIG.maxLines`.
@@ -60,6 +63,10 @@ export default function ConsoleLogClient() {
   // True after the one-time "open at the newest line" positioning is done; from
   // then on every re-layout only restores the reader's anchor.
   const positionedRef = useRef(false);
+  // Reader intent: true while they are idling at the bottom ("show me new
+  // entries live"), false once they scroll up out of the tail ("leave me
+  // reading"). Drives which re-pin strategy the layout effect applies.
+  const followTailRef = useRef(true);
 
   const commit = (ids, map) => {
     setLogIds(ids);
@@ -146,7 +153,16 @@ export default function ConsoleLogClient() {
     anchorRef.current = { lineId: Number(rows[index].dataset.logId), offset };
   };
 
-  const handleScroll = () => captureAnchor(logRef.current);
+  // Scroll is the only user-initiated position change, so it is the one
+  // moment where the intent is observable: at the bottom the reader wants
+  // the live tail, anywhere else they are reading and want to stay put.
+  // Programmatic re-pins also fire scroll events, but they only ever land
+  // where the intent already says they should, so the flag stays consistent.
+  const handleScroll = () => {
+    const el = logRef.current;
+    followTailRef.current = isPinnedToBottom(el);
+    if (!followTailRef.current) captureAnchor(el);
+  };
 
   // Re-pin the viewport after every content re-layout (append or top-trim) so
   // the reader's visible window never moves on its own. Runs before paint.
@@ -158,7 +174,14 @@ export default function ConsoleLogClient() {
       // the anchor.
       el.scrollTop = el.scrollHeight;
       positionedRef.current = true;
+      followTailRef.current = true;
       captureAnchor(el);
+      return;
+    }
+    // Idling at the bottom: keep the view glued to the live tail, so both
+    // appends and top-trims leave the newest lines in view.
+    if (followTailRef.current) {
+      el.scrollTop = el.scrollHeight;
       return;
     }
     const anchor = anchorRef.current;

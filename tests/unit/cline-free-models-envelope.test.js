@@ -24,10 +24,10 @@ vi.mock("@/lib/usageDb.js", () => ({
 const { pingModelByKind } = await import("../../src/app/api/models/test/ping.js");
 const { handleNonStreamingResponse } = await import("../../open-sse/handlers/chatCore/nonStreamingHandler.js");
 
-// The proxy adds a 2000-token headroom buffer to usage before returning it
-// to the client (addBufferToUsage), so response-body usage is input + 2000.
-// The usage recorded via saveRequestUsage is the unbuffered extraction —
-// asserting on it proves the unwrap ran before usage extraction.
+// Usage reported to the client now matches the unbuffered upstream counts by
+// default (USAGE_BUFFER_TOKENS defaults to 0). The usage recorded via
+// saveRequestUsage is identical to what the client sees — asserting on both
+// proves the unwrap ran before usage extraction.
 const { saveRequestUsage } = await import("@/lib/usageDb.js");
 
 describe("cline free-models {success,data} envelope", () => {
@@ -165,7 +165,7 @@ describe("cline free-models envelope in nonStreamingHandler", () => {
       prompt_tokens: 5,
       completion_tokens: 2,
     });
-    expect(body.usage.prompt_tokens).toBe(2005);
+    expect(body.usage.prompt_tokens).toBe(5);
   });
 
   it("passes a bare (non-enveloped) body through unchanged", async () => {
@@ -185,7 +185,7 @@ describe("cline free-models envelope in nonStreamingHandler", () => {
       prompt_tokens: 3,
       completion_tokens: 1,
     });
-    expect(body.usage.prompt_tokens).toBe(2003);
+    expect(body.usage.prompt_tokens).toBe(3);
   });
 
   // The unwrap is opt-in via transport.quirks.clineEnvelope so it can never

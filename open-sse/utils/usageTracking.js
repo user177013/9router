@@ -17,8 +17,17 @@ export const COLORS = {
   cyan: "\x1b[36m"
 };
 
-// Buffer tokens to prevent context errors
-const BUFFER_TOKENS = 2000;
+// Opt-in headroom buffer for client-facing usage. Historically hardcoded to
+// 2000, which inflated prompt_tokens and broke dashboard/cost parity; it now
+// defaults to 0 and is only applied when the operator sets USAGE_BUFFER_TOKENS.
+function resolveUsageBufferTokens() {
+  const raw = process.env.USAGE_BUFFER_TOKENS;
+  if (raw === undefined || raw === "") return 0;
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 0;
+}
+
+const USAGE_BUFFER_TOKENS = resolveUsageBufferTokens();
 
 // Get HH:MM:SS timestamp
 function getTimeString() {
@@ -26,28 +35,31 @@ function getTimeString() {
 }
 
 /**
- * Add buffer tokens to usage to prevent context errors
+ * Add the opt-in USAGE_BUFFER_TOKENS headroom to client-facing usage.
+ * No-op when the buffer is unset (default 0).
  * @param {object} usage - Usage object (any format)
- * @returns {object} Usage with buffer added
+ * @returns {object} Usage with buffer added, or the same object when buffer is 0
  */
 export function addBufferToUsage(usage) {
   if (!usage || typeof usage !== "object") return usage;
 
   const result = { ...usage };
 
+  if (USAGE_BUFFER_TOKENS === 0) return result;
+
   // Claude format
   if (result.input_tokens !== undefined) {
-    result.input_tokens += BUFFER_TOKENS;
+    result.input_tokens += USAGE_BUFFER_TOKENS;
   }
 
   // OpenAI format
   if (result.prompt_tokens !== undefined) {
-    result.prompt_tokens += BUFFER_TOKENS;
+    result.prompt_tokens += USAGE_BUFFER_TOKENS;
   }
 
   // Calculate or update total_tokens
   if (result.total_tokens !== undefined) {
-    result.total_tokens += BUFFER_TOKENS;
+    result.total_tokens += USAGE_BUFFER_TOKENS;
   } else if (result.prompt_tokens !== undefined && result.completion_tokens !== undefined) {
     // Calculate total_tokens if not exists
     result.total_tokens = result.prompt_tokens + result.completion_tokens;

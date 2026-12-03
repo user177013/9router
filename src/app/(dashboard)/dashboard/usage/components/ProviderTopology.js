@@ -157,6 +157,10 @@ function TopologyEdge({
   const stroke = style.stroke || "var(--color-border)";
   const filterId = `topo-electric-${id}`;
 
+  // ReactFlow can render edges before node positions are resolved;
+  // without a path the SVG render throws and the whole edge group vanishes.
+  if (!edgePath) return null;
+
   if (!active) {
     return <BaseEdge id={id} path={edgePath} style={{ ...style, stroke }} />;
   }
@@ -388,6 +392,9 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
     return () => clearInterval(id);
   }, [rawActiveSet]);
 
+  // Keep stable reference when the set content hasn't changed between ticks.
+  // Without this, the 1s tick always produces a new Set → layout rebuild → ReactFlow re-processes all edges/nodes → visual glitch.
+  const stableActiveRef = useRef(null);
   const activeSet = useMemo(() => {
     const now = Date.now();
     const filtered = new Set();
@@ -395,6 +402,12 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
       const ts = firstSeenRef.current[p];
       if (!ts || now - ts < FE_ACTIVE_TIMEOUT_MS) filtered.add(p);
     }
+    // Fast content comparison: same size + same members → reuse old reference
+    const prev = stableActiveRef.current;
+    if (prev && prev.size === filtered.size && [...prev].every((p) => filtered.has(p))) {
+      return prev;
+    }
+    stableActiveRef.current = filtered;
     return filtered;
   }, [rawActiveSet, tick]);
 
@@ -417,15 +430,19 @@ export default function ProviderTopology({ providers = [], activeRequests = [], 
     setTimeout(() => instance.fitView(fitOpts), 50);
   }, []);
 
-  // Re-fit on container resize
+  // Re-fit on container resize (debounced so rapid resize streams don't thrash the graph)
   useEffect(() => {
     const el = containerRef.current;
     if (!el) return;
+    let timer;
     const ro = new ResizeObserver(() => {
-      if (rfInstance.current) rfInstance.current.fitView(fitOpts);
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        if (rfInstance.current) rfInstance.current.fitView(fitOpts);
+      }, 120);
     });
     ro.observe(el);
-    return () => ro.disconnect();
+    return () => { clearTimeout(timer); ro.disconnect(); };
   }, []);
 
   // Re-fit when node count/layout changes

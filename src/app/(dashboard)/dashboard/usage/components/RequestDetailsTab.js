@@ -359,6 +359,7 @@ export default function RequestDetailsTab() {
                   selectedDetail.status === "success" ? "text-green-600" : "text-red-600"
                 )}>
                   {selectedDetail.status}
+                  {selectedDetail.status === "error" && selectedDetail.response?.status ? ` (${selectedDetail.response.status})` : ""}
                 </span>
               </div>
               <div>

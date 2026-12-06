@@ -1378,7 +1378,9 @@ export default function ProviderDetailPage() {
                   <button
                     key={m.id}
                     onClick={async () => {
-                      await handleAddCustomModel(m.id, "llm", providerStorageAlias);
+                      // Forward probed capabilities (vision/reasoning) so the stored
+                      // custom model reflects the real catalog instead of text-only.
+                      await handleAddCustomModel(m.id, "llm", providerStorageAlias, m.caps);
                     }}
                     className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
                     title={`${m.name} · ${(m.contextLength / 1000).toFixed(0)}k ctx`}

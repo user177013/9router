@@ -6,6 +6,18 @@ const KNOWN_FREE_OPENCODE_MODELS = ["big-pickle"];
 // Upstream returns "Model is unavailable" for this id (2026-09-02) — re-enable when fixed
 const DEAD_FREE_OPENCODE_MODELS = new Set(["deepseek-v4-flash-free"]);
 
+// Derive the CAPACITY_META booleans (vision / reasoning) from the live
+// OpenCode catalog record so the dashboard can store real capabilities
+// instead of assuming every model is multimodal. Returns {} when neither
+// field is detectable so callers can spread it harmlessly.
+function opencodeCaps(m) {
+  const caps = {};
+  const input = m?.modalities?.input;
+  if (Array.isArray(input) && input.some((x) => String(x).startsWith("image/"))) caps.vision = true;
+  if (m?.capabilities?.reasoning?.supported === true) caps.reasoning = true;
+  return caps;
+}
+
 export const FILTERS = {
   "openrouter-free": (models) =>
     models
@@ -21,14 +33,22 @@ export const FILTERS = {
   "opencode-free": (models) =>
     models
       .filter((m) => (m.id?.endsWith("-free") || KNOWN_FREE_OPENCODE_MODELS.includes(m.id)) && !DEAD_FREE_OPENCODE_MODELS.has(m.id))
-      .map((m) => ({ id: m.id, name: m.id })),
+      .map((m) => ({
+        id: m.id,
+        name: m.id,
+        ...opencodeCaps(m),
+      })),
 
   // Go subscription catalogue — every /models id is selectable; the endpoint lane
   // per model is resolved by the family regex (see open-sse/providers/models/helpers.js)
   "opencode-go": (models) =>
     (Array.isArray(models) ? models : [])
       .filter((m) => typeof m?.id === "string")
-      .map((m) => ({ id: m.id, name: m.id })),
+      .map((m) => ({
+        id: m.id,
+        name: m.id,
+        ...opencodeCaps(m),
+      })),
 
   // models.dev returns a large catalog; keep only mimo models
   "mimo-free": (models) =>

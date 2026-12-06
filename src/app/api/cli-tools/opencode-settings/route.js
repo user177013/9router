@@ -5,6 +5,8 @@ import { resolveCliApiKey } from "../resolveApiKey.js";
 import { ALIAS_TO_ID } from "@/shared/constants/providers";
 import { PROVIDER_ID_TO_ALIAS } from "@/shared/constants/models";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
+import { getCustomModels } from "@/models";
 import { exec } from "child_process";
 import { promisify } from "util";
 import fs from "fs/promises";
@@ -33,7 +35,25 @@ const buildEffortVariants = (fullModelId) => {
   return Object.fromEntries(levels.map((level) => [level, { reasoningEffort: level }]));
 };
 
-// Check if opencode CLI is installed (via which/where or config file exists)
+ // Resolve whether a model actually accepts image input. A stored custom-model
+ // cap (set when the user added it from the live catalog probe) wins; otherwise
+ // fall back to the static capability table. Defaults to text-only so a model is
+ // never falsely advertised as vision-capable.
+ const resolveVision = async (fullModelId) => {
+  const slash = fullModelId.indexOf("/");
+  const alias = slash > 0 ? fullModelId.slice(0, slash) : "";
+  const modelId = slash > 0 ? fullModelId.slice(slash + 1) : fullModelId;
+  try {
+    const custom = await getCustomModels();
+    const stored = custom.find((c) => c?.providerAlias === alias && c?.id === modelId)?.caps;
+    if (stored && typeof stored.vision === "boolean") return stored.vision;
+  } catch {
+    // no custom store — fall through to the static table
+  }
+  return getCapabilitiesForModel(ALIAS_TO_PROVIDER_ID[alias] || alias, modelId).vision === true;
+};
+
+ // Check if opencode CLI is installed (via which/where or config file exists)
 const checkOpenCodeInstalled = async () => {
   try {
     const isWindows = os.platform() === "win32";
@@ -155,7 +175,10 @@ export async function POST(request) {
     // Add or update entries for all requested models
     for (const m of modelsArray) {
       if (!m || typeof m !== "string") continue;
-      const entry = { name: m, modalities: { input: ["text", "image"], output: ["text"] } };
+      // Advertise image input only when the model truly supports it, so OpenCode
+      // never sends image parts to a text-only model.
+      const vision = await resolveVision(m);
+      const entry = { name: m, modalities: { input: vision ? ["text", "image"] : ["text"], output: ["text"] } };
       // Keep variants the user already tuned; only generate them when absent.
       const variants = existingProvider.models[m]?.variants || buildEffortVariants(m);
       if (variants) entry.variants = variants;

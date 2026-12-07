@@ -3,7 +3,7 @@
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
-export default function Tooltip({ text, children, position = "top", color }) {
+export default function Tooltip({ text, children, position = "top", color, maxWidth }) {
   const anchorRef = useRef(null);
   const [style, setStyle] = useState(null);
 
@@ -31,8 +31,8 @@ export default function Tooltip({ text, children, position = "top", color }) {
       {children}
       {style && createPortal(
         <div
-          className={`pointer-events-none z-50 w-max max-w-56 rounded px-2 py-1 text-[11px] leading-snug text-white whitespace-normal ${color ? "" : "bg-gray-900"}`}
-          style={{ ...style, ...(color ? { backgroundColor: color } : {}) }}
+          className={`pointer-events-none z-50 w-max rounded px-2 py-1 text-[11px] leading-snug text-white whitespace-normal ${color ? "" : "bg-gray-900"}`}
+          style={{ ...style, maxWidth: maxWidth ?? "14rem", ...(color ? { backgroundColor: color } : {}) }}
         >
           {text}
         </div>,

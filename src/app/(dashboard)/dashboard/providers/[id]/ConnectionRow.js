@@ -224,9 +224,11 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
             )}
             {isCooldown && connection.isActive !== false && <CooldownTimer until={modelLockUntil} />}
             {connection.lastError && connection.isActive !== false && (
-              <span className="max-w-full truncate text-xs text-red-500 sm:max-w-[300px]" title={connection.lastError}>
-                {connection.lastError}
-              </span>
+              <Tooltip text={connection.lastError} maxWidth="30rem" position="top">
+                <span className="max-w-full truncate text-xs text-red-500 sm:max-w-[300px]">
+                  {connection.lastError}
+                </span>
+              </Tooltip>
             )}
             <span className="text-xs text-text-muted">#{connection.priority}</span>
             {connection.globalPriority && (

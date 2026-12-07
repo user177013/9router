@@ -157,18 +157,17 @@ describe("2: stream.js finish-chunk usage handling runs for Kiro executor chunks
     expect(usage.total_tokens).toBe(usage.prompt_tokens + usage.completion_tokens);
   });
 
-  it("real finish-chunk usage wins over the estimate (buffered per router convention)", async () => {
+  it("real finish-chunk usage wins over the estimate", async () => {
     const out = await runStream([
       chunk({ role: "assistant", content: "pong" }),
       chunk({}, "stop", { prompt_tokens: 2064, completion_tokens: 12, total_tokens: 2076 }),
       "data: [DONE]\n\n"
     ]);
     const usage = lastUsage(out);
-    // completion is the metered value untouched; prompt carries the standard
-    // +2000 buffer every other provider's finish chunk gets in stream.js.
+    // Metered usage stays intact under the current opt-in usage-buffer policy.
     expect(usage.completion_tokens).toBe(12);
-    expect(usage.prompt_tokens).toBe(2064 + 2000);
-    expect(usage.total_tokens).toBe(2064 + 2000 + 12);
+    expect(usage.prompt_tokens).toBe(2064);
+    expect(usage.total_tokens).toBe(2064 + 12);
   });
 
   it("tool-call turns keep their real usage too", async () => {
@@ -179,7 +178,7 @@ describe("2: stream.js finish-chunk usage handling runs for Kiro executor chunks
     ]);
     const usage = lastUsage(out);
     expect(usage.completion_tokens).toBe(12);
-    expect(usage.prompt_tokens).toBe(2064 + 2000);
+    expect(usage.prompt_tokens).toBe(2064);
   });
 });
 

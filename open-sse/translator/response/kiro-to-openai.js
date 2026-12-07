@@ -43,6 +43,7 @@ export function kiroToOpenAIResponse(chunk, state) {
     // client verbatim while the DONE log showed the estimate (#6001).
     const finishReason = chunk.choices[0]?.finish_reason;
     if (finishReason && state) state.finishReason = finishReason;
+    if (chunk.usage && state) state.usage = chunk.usage;
     if (!state?.toolNameMap?.size) return chunk;
     return {
       ...chunk,

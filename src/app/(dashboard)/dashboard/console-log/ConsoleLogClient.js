@@ -1,7 +1,8 @@
 "use client";
 
-import { useState, useEffect, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useLayoutEffect, useRef, useMemo } from "react";
 import { Card, Button } from "@/shared/components";
+import { cn } from "@/shared/utils/cn";
 import { CONSOLE_LOG_CONFIG } from "@/shared/constants/config";
 import { topmostAnchor, isPinnedToBottom } from "@/shared/utils/scrollFollow";
 
@@ -12,6 +13,25 @@ const LOG_LEVEL_COLORS = {
   ERROR: "text-red-400",
   DEBUG: "text-purple-400",
 };
+
+// Filter toggles, ordered by severity. `dot` reuses the level color so the
+// chip key and the line coloring always agree.
+const LOG_LEVEL_FILTERS = [
+  { key: "info", label: "Info", dot: "bg-blue-400" },
+  { key: "warning", label: "Warning", dot: "bg-yellow-400" },
+  { key: "error", label: "Error", dot: "bg-red-400" },
+  { key: "debug", label: "Debug", dot: "bg-purple-400" },
+];
+
+// Buckets a line by level from its marker emoji (or [LEVEL] tag). Error and
+// response-failure markers are checked first so a line carrying two markers
+// lands in the more severe bucket; anything unrecognized is informational.
+function classifyLine(line) {
+  if (line.includes("❌") || line.includes("💥") || /\[ERROR\]/i.test(line)) return "error";
+  if (line.includes("⚠️") || /\[WARN(ING)?\]/i.test(line)) return "warning";
+  if (line.includes("🔍") || /\[DEBUG\]/i.test(line)) return "debug";
+  return "info";
+}
 
 // Monotonic, stable line id. Module-scoped so ids never collide within a
 // session. Keying rows by array index instead would let a top-trim silently
@@ -68,6 +88,15 @@ export default function ConsoleLogClient() {
   // reading"). Drives which re-pin strategy the layout effect applies.
   const followTailRef = useRef(true);
 
+  const [activeLevels, setActiveLevels] = useState(() => ({
+    info: true,
+    warning: true,
+    error: true,
+    debug: true,
+  }));
+  const toggleLevel = (key) =>
+    setActiveLevels((prev) => ({ ...prev, [key]: !prev[key] }));
+
   const commit = (ids, map) => {
     setLogIds(ids);
     setLogMap(map);
@@ -106,6 +135,14 @@ export default function ConsoleLogClient() {
       console.error("Failed to clear console logs:", err);
     }
   };
+
+  // Visible lines = buffer lines whose level is toggled on. Recomputed only when
+  // the buffer or the active set changes, so the scroll-anchor effect below keys
+  // off this reference and re-pins on both appends and filter changes.
+  const shownIds = useMemo(
+    () => logIds.filter((id) => activeLevels[classifyLine(logMap[id] ?? "")]),
+    [logIds, logMap, activeLevels]
+  );
 
   useEffect(() => {
     const es = new EventSource("/api/translator/console-logs/stream");
@@ -168,7 +205,7 @@ export default function ConsoleLogClient() {
   // the reader's visible window never moves on its own. Runs before paint.
   useLayoutEffect(() => {
     const el = logRef.current;
-    if (!el || logIds.length === 0) return;
+    if (!el || shownIds.length === 0) return;
     if (!positionedRef.current) {
       // First time: open the console at the newest line, then lock it in as
       // the anchor.
@@ -195,14 +232,34 @@ export default function ConsoleLogClient() {
     // Anchored line was trimmed off the top (reader was at the very top of a
     // full buffer). Nothing left to hold; re-anchor to the new topmost line.
     captureAnchor(el);
-  }, [logIds]);
-
-  const shownIds = logIds;
+  }, [shownIds]);
 
   return (
     <div className="">
       <Card>
-        <div className="flex items-center justify-end px-4 pt-3 pb-2">
+        <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-2">
+          <div role="group" aria-label="Filter log levels" className="flex flex-wrap items-center gap-1.5">
+            {LOG_LEVEL_FILTERS.map((lvl) => {
+              const active = activeLevels[lvl.key];
+              return (
+                <button
+                  key={lvl.key}
+                  type="button"
+                  aria-pressed={active}
+                  onClick={() => toggleLevel(lvl.key)}
+                  className={cn(
+                    "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-all",
+                    active
+                      ? "border-border-subtle bg-bg/60 text-text-main"
+                      : "border-transparent text-text-muted/40 hover:text-text-muted"
+                  )}
+                >
+                  <span className={cn("size-2 rounded-full transition-opacity", lvl.dot, active ? "" : "opacity-30")} />
+                  {lvl.label}
+                </button>
+              );
+            })}
+          </div>
           <Button size="sm" variant="outline" icon="delete" onClick={handleClear}>
             Clear
           </Button>
@@ -213,7 +270,9 @@ export default function ConsoleLogClient() {
           className="relative bg-black rounded-b-lg p-4 text-xs font-mono h-[calc(100vh-220px)] overflow-y-auto"
         >
           {shownIds.length === 0 ? (
-            <span className="text-text-muted">No console logs yet.</span>
+            <span className="text-text-muted">
+              {logIds.length === 0 ? "No console logs yet." : "No logs match the active filters."}
+            </span>
           ) : (
             <div className="space-y-0.5">
               {shownIds.map((id) => (

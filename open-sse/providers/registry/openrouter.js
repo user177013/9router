@@ -24,6 +24,13 @@ export default {
       "HTTP-Referer": "https://endpoint-proxy.local",
       "X-Title": "Endpoint Proxy",
     },
+    // OpenRouter's shared-pool "Provider returned error" 429 is transient (admission
+    // queue timeout with a retry_after_seconds hint). Retried in-place by
+    // OpenRouterExecutor.computeRetryDelay; hard quota/credit 429s are vetoed there
+    // and fall through to account rotation / combo fallback.
+    retry: {
+      429: { attempts: 3 },
+    },
   },
   models: [
     { id: "openai/text-embedding-3-large", name: "OpenAI Text Embedding 3 Large", kind: "embedding" },

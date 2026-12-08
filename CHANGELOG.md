@@ -1,6 +1,8 @@
 # Unreleased
  
 ## Features
+- **Console**: add level filtering to the live console log.
+- **Usage**: show provider names in Recent Requests tooltips and include HTTP status codes in error request details.
 - **Fusion**: add per-combo tuning controls and a judge directive for more configurable fusion responses.
 - **Providers**: sync compatible provider models from `/models`, and add a bulk Disable Selected action while preserving per-key model curation when a provider is re-enabled.
 - **Usage**: add a unified per-provider Totals view and refresh usage tables automatically when SSE events arrive.
@@ -11,6 +13,9 @@
 - **Usage**: `/api/usage/request-details` returns full request/response payloads by default for live debugging. Set `REDACT_REQUEST_PAYLOADS=true` to restore the v0.5.59 redaction (payload fields replaced with `{ redacted: true }`).
  
 ## Fixes
+- **WARP**: automatically restart `wireproxy` after an unexpected exit.
+- **OpenCode**: probe real model capabilities instead of hardcoding vision support.
+- **Provider errors**: show the full provider error in a styled tooltip instead of truncating it to the native title.
 - **Kiro**: report metered and estimated token usage in streaming finish chunks instead of forwarding 0/0/0 or credit-only usage.
 - **Cloudflare AI**: move root-level `image`/`images` fields into `image_url` content parts, preserving vision input without sending unsupported root-level parameters upstream.
 - **Chat responses**: backfill missing upstream `model` fields with the actual routed model for single-route requests, and return actual-run `{ role, model }` provenance arrays for fusion combos (`judge` plus only successful `panel` entries).

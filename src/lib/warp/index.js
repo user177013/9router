@@ -25,6 +25,11 @@ const PROXY_URL = `http://127.0.0.1:${PROXY_PORT}`;
 // In-memory state, like connectionProxy's rotation state (resets on restart).
 const state = { child: null, startedAt: null, hops: 0, lastHopAt: 0, lastIp: null, lastError: null, starting: null };
 
+// Delay before auto-restart after an unexpected child exit. Gives the OS
+// time to release the port so the new wireproxy can bind without EADDRINUSE.
+const RESTART_DELAY_MS = 3000;
+let restartTimer = null;
+
 function log(tag, msg) {
   console.log(`${new Date().toISOString().slice(11, 23)} [WARP] ${tag} | ${msg}`);
 }
@@ -126,15 +131,33 @@ function writeWireproxyConf() {
 
 function spawnChild(wireproxy) {
   const child = spawn(wireproxy, ["-c", WIREPROXY_CONF, "-s"], { cwd: dir, windowsHide: true, stdio: "ignore" });
-  child.on("exit", () => {
+  child.on("exit", (code, signal) => {
     if (state.child === child) {
       state.child = null;
       state.startedAt = null;
+      log("EXIT", `wireproxy exited (code=${code ?? "?"} signal=${signal ?? "-"}) — auto-restart in ${RESTART_DELAY_MS / 1000}s`);
+      scheduleRestart();
     }
   });
   state.child = child;
   state.startedAt = new Date().toISOString();
   return child;
+}
+
+// Reschedule a fresh wireproxy spawn after an unexpected child exit.
+// Single-flight: if a restart is already pending or in progress, don't stack.
+function scheduleRestart() {
+  if (restartTimer || state.starting || state.child) return;
+  restartTimer = setTimeout(async () => {
+    restartTimer = null;
+    if (state.child || state.starting) return; // another path got there first
+    try {
+      await start();
+    } catch (e) {
+      log("RESTART", `auto-restart failed: ${String(e.message || e)}`);
+    }
+  }, RESTART_DELAY_MS);
+  if (restartTimer.unref) restartTimer.unref();
 }
 
 // A crashed/restarted 9router leaves its wireproxy orphaned and still bound
@@ -172,6 +195,7 @@ function stopChild() {
   const child = state.child;
   state.child = null;
   state.startedAt = null;
+  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
   if (!child) return;
   try { child.kill(); } catch { }
 }

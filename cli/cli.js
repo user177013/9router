@@ -132,8 +132,8 @@ const APP_NAME = pkg.name; // Use from package.json
 const INSTALL_CMD_LATEST = `npm i -g ${APP_NAME}@latest --prefer-online`;
 
 const DEFAULT_PORT = 20128;
-// Default to loopback: hosting must be opted in via --host 0.0.0.0.
-const DEFAULT_HOST = "127.0.0.1";
+// Bind all interfaces by default; the ACCESS_ALLOWLIST filter blocks public IPs.
+const DEFAULT_HOST = "0.0.0.0";
 
 // First non-internal IPv4 — the address remote peers actually reach when bound to 0.0.0.0.
 function getLanIp() {
@@ -188,14 +188,21 @@ for (let i = 0; i < args.length; i++) {
   } else if (args[i] === "--tray" || args[i] === "-t") {
     trayMode = true;
     process.env.TRAY_MODE = "1";
+  } else if (args[i] === "--allowlist") {
+    const val = (args[i + 1] || "").trim();
+    if (val) { process.env.ACCESS_ALLOWLIST = val; i++; }
+  } else if (args[i] === "--access-all") {
+    process.env.ACCESS_ALLOWLIST = "0.0.0.0/0";
   } else if (args[i] === "--help" || args[i] === "-h") {
     console.log(`
 Usage: ${APP_NAME} [options]
 
 Options:
   -p, --port <port>   Port to run the server (default: ${DEFAULT_PORT})
-  -H, --host <host>   Host to bind (default: ${DEFAULT_HOST}, loopback only).
-                      Use --host 0.0.0.0 to expose on the network.
+  -H, --host <host>   Host to bind (default: ${DEFAULT_HOST}).
+  --allowlist <cids>  Restrict access to these CIDR/IPs (comma-separated).
+                      Default: 127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+  --access-all        Allow any client IP (ACCESS_ALLOWLIST=0.0.0.0/0)
   -n, --no-browser    Don't open browser automatically
   -l, --log           Show server logs (default: hidden)
   -t, --tray          Run in system tray mode (background)
@@ -672,10 +679,18 @@ function startServer(updatePromise) {
   const latestVersionPromise = Promise.resolve(updatePromise);
   const displayHost = getDisplayHost();
   const url = `http://${displayHost}:${port}/dashboard`;
-  // Warn when the user explicitly opts into a network-exposed bind.
+  // Public IPs are blocked by the ACCESS_ALLOWLIST filter (default: loopback +
+  // RFC1918). Only surface a warning when the filter is disabled entirely.
   if (!isLoopbackHost(host)) {
+    const allowAll = (process.env.ACCESS_ALLOWLIST || "").trim() === "0.0.0.0/0";
     const lanIp = getLanIp();
-    if (lanIp) console.log(`\x1b[33m⚠ Network-exposed: reachable at http://${lanIp}:${port} (bound ${host}). Use --host 127.0.0.1 for local-only.\x1b[0m`);
+    if (lanIp) {
+      if (allowAll) {
+        console.log(`\x1b[33m⚠ Publicly exposed: all client IPs allowed, reachable at http://${lanIp}:${port}. Use --allowlist to restrict.\x1b[0m`);
+      } else {
+        console.log(`\x1b[32m✓ Network-exposed at http://${lanIp}:${port} (bound ${host}); public IPs are blocked by the access allowlist.\x1b[0m`);
+      }
+    }
   }
 
   let restartCount = 0;

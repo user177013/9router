@@ -13,6 +13,51 @@ const origCreate = http.createServer.bind(http);
 const PEER_TOKEN = crypto.randomBytes(24).toString("hex");
 process.env.NINEROUTER_PEER_TOKEN = PEER_TOKEN;
 
+// --- IP access control -------------------------------------------------------
+// Gates every request by its unspoofable client IP. Loopback is always
+// permitted so the CLI's own dashboard connection never self-blocks.
+// Set ACCESS_ALLOWLIST to "0.0.0.0/0" (or "*") to disable filtering.
+const DEFAULT_ACCESS_ALLOWLIST = "127.0.0.1,::1,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16";
+
+function buildAccessRules() {
+  const raw = (process.env.ACCESS_ALLOWLIST || "").trim() || DEFAULT_ACCESS_ALLOWLIST;
+  const entries = raw.split(",").map((e) => e.trim()).filter(Boolean);
+  if (entries.some((e) => e === "*" || e === "0.0.0.0/0" || e === "::/0")) {
+    return { allowAll: true };
+  }
+  const rules = [];
+  for (const entry of entries) {
+    const m = entry.match(/^(\d+\.\d+\.\d+\.\d+)(?:\/(\d+))?$/);
+    if (!m) continue;
+    const maskBits = m[2] !== undefined ? parseInt(m[2], 10) : 32;
+    const mask = maskBits === 0 ? 0 : (0xFFFFFFFF << (32 - maskBits)) >>> 0;
+    const oct = m[1].split(".").map(Number);
+    const prefix = (((oct[0] << 24) | (oct[1] << 16) | (oct[2] << 8) | oct[3]) & mask) >>> 0;
+    rules.push({ prefix, mask });
+  }
+  return { rules };
+}
+
+function isIpAllowed(ip, access) {
+  if (ip === "127.0.0.1" || ip === "::1") return true;
+  if (ip.startsWith("::ffff:")) ip = ip.slice(7);
+  if (access.allowAll) return true;
+  const octets = ip.split(".").map(Number);
+  if (octets.length !== 4 || octets.some((n) => !Number.isInteger(n))) return false;
+  const addr = ((octets[0] << 24) | (octets[1] << 16) | (octets[2] << 8) | octets[3]) >>> 0;
+  // >>> 0 keeps the masked value unsigned; without it, ranges whose high bit is
+  // set (192.168.x.x, 172.16-31.x.x) compare as negative int32 vs the unsigned
+  // prefix stored by buildAccessRules and never match.
+  return access.rules.some((r) => ((addr & r.mask) >>> 0) === r.prefix);
+}
+
+let _accessControl;
+function getAccessControl() {
+  if (!_accessControl) _accessControl = buildAccessRules();
+  return _accessControl;
+}
+module.exports = { buildAccessRules, isIpAllowed, getAccessControl, DEFAULT_ACCESS_ALLOWLIST };
+
 let backgroundRefreshStarted = false;
 
 function startBackgroundTokenRefreshFromCustomServer() {
@@ -70,6 +115,13 @@ http.createServer = (...args) => {
     req.headers["x-9r-real-ip"] = ip;
     req.headers["x-9r-peer-token"] = PEER_TOKEN;
     if (viaProxy) req.headers["x-9r-via-proxy"] = "1";
+
+    const access = getAccessControl();
+    if (!isIpAllowed(ip, access)) {
+      res.writeHead(403, { "Content-Type": "text/plain" });
+      res.end("403 Forbidden: client IP " + (ip || "unknown") + " not in access allowlist.");
+      return;
+    }
     return handler(req, res);
   };
   const server = origCreate(...rest, wrapped);

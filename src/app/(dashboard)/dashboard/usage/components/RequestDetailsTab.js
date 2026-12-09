@@ -479,11 +479,17 @@ export default function RequestDetailsTab() {
                   </div>
                 )}
                 
+                {selectedDetail.response?.error && (
+                  <div className="mb-3 rounded-lg border border-red-200 bg-red-50 p-3 text-xs text-red-900 dark:border-red-800 dark:bg-red-950/30 dark:text-red-100 sm:p-4">
+                    <span className="font-semibold">Stream {selectedDetail.status === "aborted" ? "aborted" : "error"}:</span>{" "}
+                    <span className="font-mono">{selectedDetail.response.error}</span>
+                  </div>
+                )}
                 <h4 className="font-semibold text-text-main mb-2 text-xs uppercase tracking-wide opacity-70">
                   Content
                 </h4>
                 <pre className="max-h-[300px] max-w-full overflow-auto rounded-lg border border-black/5 bg-black/5 p-3 font-mono text-xs text-text-main dark:border-white/5 dark:bg-white/5 sm:p-4">
-                  {selectedDetail.response?.content || "[No content]"}
+                  {selectedDetail.response?.content || (selectedDetail.response?.error ? "[No content - stream terminated]" : "[No content]")}
                 </pre>
               </CollapsibleSection>
             </div>

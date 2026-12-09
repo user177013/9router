@@ -103,19 +103,56 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
   const stallTimeoutMs = PROVIDERS[provider]?.stallTimeoutMs || STREAM_STALL_TIMEOUT_MS;
   const transformedBody = pipeWithDisconnect(providerResponse, transformStream, streamController, onAbortTerminal, stallTimeoutMs);
 
+  // Save an initial record so the request is visible even while the stream is
+  // still flowing. onStreamComplete will upsert the same id with real content.
+  // Content fields stay empty — the dashboard renders "[No content]" for them,
+  // which is honest rather than a misleading "[Streaming in progress...]".
   saveRequestDetail(buildRequestDetail({
     provider, model, connectionId,
     latency: { ttft: 0, total: Date.now() - requestStartTime },
     tokens: { prompt_tokens: 0, completion_tokens: 0 },
     request: extractRequestConfig(body, stream),
     providerRequest: finalBody || translatedBody || null,
-    providerResponse: "[Streaming - raw response not captured]",
-    response: { content: "[Streaming in progress...]", thinking: null, type: "streaming" },
+    providerResponse: null,
+    response: { content: "", thinking: null, type: "streaming" },
     pxpipe,
-    status: "success"
+    status: "streaming"
   }, { id: streamDetailId })).catch(err => {
     console.error("[RequestDetail] Failed to save streaming request:", err.message);
   });
+
+  // If the stream is aborted (client disconnect, stall, error) onStreamComplete
+  // never fires because TransformStream.flush() is skipped on cancel/abort.
+  // Patch the record so it doesn't sit with empty content forever.
+  const saveAbortedDetail = (reason, status) => {
+    saveRequestDetail(buildRequestDetail({
+      provider, model, connectionId,
+      latency: { ttft: 0, total: Date.now() - requestStartTime },
+      tokens: { prompt_tokens: 0, completion_tokens: 0 },
+      request: extractRequestConfig(body, stream),
+      providerRequest: finalBody || translatedBody || null,
+      providerResponse: null,
+      response: { content: "", thinking: null, type: "streaming", error: reason },
+      pxpipe,
+      status
+    }, { id: streamDetailId })).catch(() => {});
+  };
+
+  if (streamController?.handleError) {
+    const originalHandleError = streamController.handleError;
+    streamController.handleError = (err) => {
+      saveAbortedDetail(err?.message || String(err), "error");
+      originalHandleError.call(streamController, err);
+    };
+  }
+
+  if (streamController?.handleDisconnect) {
+    const originalHandleDisconnect = streamController.handleDisconnect;
+    streamController.handleDisconnect = (reason) => {
+      saveAbortedDetail(typeof reason === "string" ? reason : "client_disconnected", "aborted");
+      originalHandleDisconnect.call(streamController, reason);
+    };
+  }
 
   return {
     success: true,

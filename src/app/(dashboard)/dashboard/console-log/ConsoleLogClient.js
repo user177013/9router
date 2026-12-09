@@ -33,6 +33,17 @@ function classifyLine(line) {
   return "info";
 }
 
+// Info-level token-refresh lines ("successfully refreshed", dedup/cache hits,
+// "connection refresh finished") dominate the console when many connections
+// refresh on a schedule — the 100+-line spam. They carry no new signal, so the
+// "Token Refresh" toggle hides exactly these: info-level lines mentioning a
+// token. WARN/ERROR token lines (spent single-use refresh tokens, re-auth
+// required, refresh HTTP failures) are actionable and stay visible regardless,
+// so quieting the noise never loses the useful signal.
+function isTokenSpam(line) {
+  return classifyLine(line) === "info" && /\btoken|_token/i.test(line);
+}
+
 // Monotonic, stable line id. Module-scoped so ids never collide within a
 // session. Keying rows by array index instead would let a top-trim silently
 // reuse a DOM node for a *different* line, which is what made the viewport
@@ -97,6 +108,11 @@ export default function ConsoleLogClient() {
   const toggleLevel = (key) =>
     setActiveLevels((prev) => ({ ...prev, [key]: !prev[key] }));
 
+  // Token-refresh spam suppression, independent of the level toggles. Default
+  // on (no suppression, current behavior); turn off to quiet the 100+ refresh
+  // lines without hiding token warnings/errors.
+  const [showTokenRefresh, setShowTokenRefresh] = useState(true);
+
   const commit = (ids, map) => {
     setLogIds(ids);
     setLogMap(map);
@@ -140,8 +156,14 @@ export default function ConsoleLogClient() {
   // the buffer or the active set changes, so the scroll-anchor effect below keys
   // off this reference and re-pins on both appends and filter changes.
   const shownIds = useMemo(
-    () => logIds.filter((id) => activeLevels[classifyLine(logMap[id] ?? "")]),
-    [logIds, logMap, activeLevels]
+    () =>
+      logIds.filter((id) => {
+        const line = logMap[id] ?? "";
+        if (!activeLevels[classifyLine(line)]) return false;
+        if (!showTokenRefresh && isTokenSpam(line)) return false;
+        return true;
+      }),
+    [logIds, logMap, activeLevels, showTokenRefresh]
   );
 
   useEffect(() => {
@@ -238,7 +260,7 @@ export default function ConsoleLogClient() {
     <div className="">
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-2">
-          <div role="group" aria-label="Filter log levels" className="flex flex-wrap items-center gap-1.5">
+          <div role="group" aria-label="Filter log levels and token refresh spam" className="flex flex-wrap items-center gap-1.5">
             {LOG_LEVEL_FILTERS.map((lvl) => {
               const active = activeLevels[lvl.key];
               return (
@@ -259,6 +281,22 @@ export default function ConsoleLogClient() {
                 </button>
               );
             })}
+            <span aria-hidden className="mx-1 h-4 w-px bg-border" />
+            <button
+              type="button"
+              aria-pressed={showTokenRefresh}
+              title={showTokenRefresh ? "All token lines shown. Turn off to hide info-level refresh spam (warnings & errors stay)." : "Hiding info-level token-refresh spam. Warnings & errors stay visible."}
+              onClick={() => setShowTokenRefresh((v) => !v)}
+              className={cn(
+                "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-all",
+                showTokenRefresh
+                  ? "border-border-subtle bg-bg/60 text-text-main"
+                  : "border-transparent text-text-muted/40 hover:text-text-muted"
+              )}
+            >
+              <span className={cn("size-2 rounded-full bg-cyan-400 transition-opacity", showTokenRefresh ? "" : "opacity-30")} />
+              Token Refresh
+            </button>
           </div>
           <Button size="sm" variant="outline" icon="delete" onClick={handleClear}>
             Clear

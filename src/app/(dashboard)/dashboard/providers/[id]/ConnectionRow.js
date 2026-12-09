@@ -50,6 +50,24 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
     }
   }
 
+  // Collapse machine-raw error payloads (e.g. "[429] {\"message\":\"...\"") into a
+  // short human-readable chip label; the full payload stays in the tooltip.
+  const summarizedError = (() => {
+    if (!connection.lastError) return "";
+    const m = connection.lastError.match(/\[(\d{3})\]\s*(.*)/s);
+    if (m) {
+      let msg = m[2].trim();
+      try {
+        const p = JSON.parse(msg);
+        if (p && typeof p.message === "string") msg = p.message;
+      } catch { /* not JSON; keep raw text */ }
+      return `HTTP ${m[1]} — ${msg}`.slice(0, 64);
+    }
+    return connection.lastError.length > 64
+      ? connection.lastError.slice(0, 61) + "…"
+      : connection.lastError;
+  })();
+
   const noProxyText = boundProxyPool?.noProxy || connection.providerSpecificData?.connectionNoProxy || "";
 
   let proxyBadgeVariant = "default";
@@ -156,7 +174,10 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
     return () => {
       if (interval) clearInterval(interval);
     };
-  }, [modelLockUntil]);
+    // `connection` is read inside checkCooldown; modelLockUntil is its derived
+    // primitive, so restarting the 1s poller on a re-fetched connections list is
+    // correct and cheap.
+  }, [modelLockUntil, connection]);
 
   // Determine effective status (override unavailable if cooldown expired)
   const effectiveStatus = (connection.testStatus === "unavailable" && !isCooldown)
@@ -226,7 +247,7 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
             {connection.lastError && connection.isActive !== false && (
               <Tooltip text={connection.lastError} maxWidth="30rem" position="top">
                 <span className="max-w-full truncate text-xs text-red-500 sm:max-w-[300px]">
-                  {connection.lastError}
+                  {summarizedError}
                 </span>
               </Tooltip>
             )}
@@ -246,7 +267,7 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
                 {proxyDisplayText}
               </span>
               {maskedProxyUrl && (
-                <code className="max-w-full truncate rounded bg-black/5 px-1 py-0.5 font-mono text-[10px] text-text-muted dark:bg-white/5 sm:max-w-[260px]">
+                <code title={maskedProxyUrl} className="max-w-full truncate rounded bg-black/5 px-1 py-0.5 font-mono text-[10px] text-text-muted dark:bg-white/5 sm:max-w-[260px]">
                   {maskedProxyUrl}
                 </code>
               )}
@@ -267,13 +288,14 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
               <button
                 ref={proxyBtnRef}
                 onClick={toggleProxyDropdown}
+                title="Set proxy pool"
                 className={`flex w-full flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${hasAnyProxy ? "text-primary" : "text-text-muted hover:text-primary"}`}
                 disabled={updatingProxy}
               >
                 <span className="material-symbols-outlined text-[18px]">
                   {updatingProxy ? "progress_activity" : "lan"}
                 </span>
-                <span className="text-[10px] leading-tight">Proxy</span>
+                <span className="text-[11px] leading-tight">Proxy</span>
               </button>
               {showProxyDropdown && createPortal(
                 <div
@@ -305,20 +327,21 @@ export default function ConnectionRow({ connection, proxyPools, isOAuth, isFirst
             <Tooltip text={autoPingTooltip}>
               <button
                 onClick={autoPing.onConfigure}
+                title="Configure auto-ping"
                 className={`flex w-full flex-col items-center rounded px-2 py-1 transition-colors hover:bg-black/5 dark:hover:bg-white/5 ${autoPing.isActive ? "text-primary" : "text-text-muted hover:text-primary"}`}
               >
                 <span className="material-symbols-outlined text-[18px]">bolt</span>
-                <span className="text-[10px] leading-tight">Auto-ping</span>
+                <span className="text-[11px] leading-tight">Auto-ping</span>
               </button>
             </Tooltip>
           )}
-          <button onClick={onEdit} className="flex flex-col items-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5">
+          <button onClick={onEdit} title="Edit connection" className="flex flex-col items-center rounded px-2 py-1 text-text-muted hover:bg-black/5 hover:text-primary dark:hover:bg-white/5">
             <span className="material-symbols-outlined text-[18px]">edit</span>
-            <span className="text-[10px] leading-tight">Edit</span>
+            <span className="text-[11px] leading-tight">Edit</span>
           </button>
-          <button onClick={onDelete} className="flex flex-col items-center rounded px-2 py-1 text-red-500 hover:bg-red-500/10">
+          <button onClick={onDelete} title="Delete connection" className="flex flex-col items-center rounded px-2 py-1 text-red-500 hover:bg-red-500/10">
             <span className="material-symbols-outlined text-[18px]">delete</span>
-            <span className="text-[10px] leading-tight">Delete</span>
+            <span className="text-[11px] leading-tight">Delete</span>
           </button>
         </div>
         <Toggle

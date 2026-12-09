@@ -44,12 +44,17 @@ export const NETLIFY_RELAY_FUNCTION_CODE = `exports.handler = async (event) => {
   }
 
   const targetUrl = target.replace(/\\/$/, "") + relayPath;
+  // Strip relay + host and every IP-identity header the platform injects
+  // (x-real-ip / x-forwarded-for on Netlify's Lambda event), so upstream
+  // can't fingerprint the client machine.
   const forwardHeaders = { ...event.headers };
+  const blockedHeaders = new Set([
+    "x-relay-target", "x-relay-path", "host",
+    "x-forwarded-for", "x-real-ip", "x-client-ip", "x-remote-ip",
+    "true-client-ip", "forwarded", "cf-connecting-ip", "x-vercel-forwarded-for",
+  ]);
   for (const k of Object.keys(forwardHeaders)) {
-    const lower = k.toLowerCase();
-    if (lower === "x-relay-target" || lower === "x-relay-path" || lower === "host") {
-      delete forwardHeaders[k];
-    }
+    if (blockedHeaders.has(k.toLowerCase())) delete forwardHeaders[k];
   }
 
   try {

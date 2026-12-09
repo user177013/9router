@@ -22,9 +22,13 @@ export default async function handler(req) {
 
   const rawHeaders = {};
   for (const [k, v] of req.headers.entries()) rawHeaders[k] = v;
-  delete rawHeaders["x-relay-target"];
-  delete rawHeaders["x-relay-path"];
-  delete rawHeaders["host"];
+  // Strip relay + host and every IP-identity header the platform injects,
+  // so the upstream provider can't fingerprint the client machine.
+  for (const h of [
+    "x-relay-target", "x-relay-path", "host",
+    "x-forwarded-for", "x-real-ip", "x-client-ip", "x-remote-ip",
+    "true-client-ip", "forwarded", "cf-connecting-ip", "x-vercel-forwarded-for",
+  ]) delete rawHeaders[h];
 
   const response = await fetch(targetUrl, {
     method: req.method,

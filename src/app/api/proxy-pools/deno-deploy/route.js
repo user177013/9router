@@ -16,9 +16,13 @@ const DENO_RELAY_CODE = `Deno.serve(async (request) => {
 
   const targetUrl = target.replace(/\\/$/, "") + relayPath;
   const newHeaders = new Headers(request.headers);
-  newHeaders.delete("x-relay-target");
-  newHeaders.delete("x-relay-path");
-  newHeaders.delete("host");
+  // Strip relay + host and every IP-identity header the platform injects,
+  // so upstream can't fingerprint the client machine.
+  for (const h of [
+    "x-relay-target", "x-relay-path", "host",
+    "x-forwarded-for", "x-real-ip", "x-client-ip", "x-remote-ip",
+    "true-client-ip", "forwarded", "cf-connecting-ip", "x-vercel-forwarded-for",
+  ]) newHeaders.delete(h);
 
   const init = {
     method: request.method,

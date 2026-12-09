@@ -27,9 +27,14 @@ export default {
       newRequestInit.duplex = "half";
     }
 
-    newRequestInit.headers.delete("x-relay-target");
-    newRequestInit.headers.delete("x-relay-path");
-    newRequestInit.headers.delete("host");
+    // Strip relay + host and every IP-identity header the platform injects
+    // (cf-connecting-ip on Cloudflare), so upstream can't fingerprint the client.
+    for (const h of [
+      "x-relay-target", "x-relay-path", "host",
+      "x-forwarded-for", "x-real-ip", "x-client-ip", "x-remote-ip",
+      "true-client-ip", "forwarded", "cf-connecting-ip", "cf-connecting-ipv6",
+      "x-vercel-forwarded-for",
+    ]) newRequestInit.headers.delete(h);
 
     try {
       const response = await fetch(targetUrl, newRequestInit);

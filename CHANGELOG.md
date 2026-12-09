@@ -1,6 +1,10 @@
 # Unreleased
  
 ## Features
+- **Console**: add a Token Refresh filter to hide info-level refresh noise while keeping warnings and errors visible.
+- **Usage**: show the recorded date range beneath the All-Time overview cards.
+- **OpenRouter**: retry transient shared-pool 429s and hand platform limits off for account rotation.
+- **Security**: gate requests by the real client IP; default to loopback and RFC1918 addresses, with `ACCESS_ALLOWLIST`, `--allowlist`, and `--access-all` overrides.
 - **Console**: add level filtering to the live console log.
 - **Usage**: show provider names in Recent Requests tooltips and include HTTP status codes in error request details.
 - **Fusion**: add per-combo tuning controls and a judge directive for more configurable fusion responses.
@@ -13,6 +17,9 @@
 - **Usage**: `/api/usage/request-details` returns full request/response payloads by default for live debugging. Set `REDACT_REQUEST_PAYLOADS=true` to restore the v0.5.59 redaction (payload fields replaced with `{ redacted: true }`).
  
 ## Fixes
+- **Relay**: strip client IP-identity headers before forwarding requests upstream.
+- **Usage**: track streaming request details as streaming, then record termination errors or client aborts instead of leaving a stuck placeholder.
+- **Connections**: stabilize the toolbar and improve connection-row readability.
 - **WARP**: automatically restart `wireproxy` after an unexpected exit.
 - **OpenCode**: probe real model capabilities instead of hardcoding vision support.
 - **Provider errors**: show the full provider error in a styled tooltip instead of truncating it to the native title.

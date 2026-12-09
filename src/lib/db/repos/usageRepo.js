@@ -454,6 +454,17 @@ export async function getUsageStats(period = "all") {
     const maxDays = periodDays[period] || null;
     const dayRows = loadDaysInRange(db, maxDays);
 
+    // "All" spans every recorded day; surface its length so the UI can state
+    // the range explicitly rather than leave "All Time" an open-ended label.
+    if (period === "all" && dayRows.length) {
+      const earliestKey = dayRows[0].dateKey; // loadDaysInRange returns ASC
+      const earliest = new Date(earliestKey + "T00:00:00");
+      const endDay = new Date();
+      endDay.setHours(0, 0, 0, 0);
+      stats.firstRecordedDay = earliestKey;
+      stats.activeDays = Math.max(1, Math.round((endDay - earliest) / 86400000) + 1);
+    }
+
     for (const dr of dayRows) {
       const dateKey = dr.dateKey;
       const day = parseJson(dr.data, {});

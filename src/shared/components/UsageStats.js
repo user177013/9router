@@ -508,7 +508,19 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       )}
 
       {/* Overview cards */}
-      {loading ? spinner : <OverviewCards stats={stats} />}
+      {loading ? spinner : (
+        <div className="flex flex-col gap-2">
+          <OverviewCards stats={stats} />
+          {/* "All Time" span — states the range explicitly instead of an open-ended label */}
+          {period === "all" && stats.activeDays > 0 && (
+            <div className="flex items-baseline gap-1.5 text-xs text-text-muted">
+              <span className="tabular-nums font-medium text-text-primary">{stats.activeDays} days</span>
+              <span aria-hidden>·</span>
+              <span>since {stats.firstRecordedDay}</span>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Provider topology + Recent Requests */}
       {loading ? spinner : (

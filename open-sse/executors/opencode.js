@@ -8,6 +8,7 @@ import { resolveSessionId } from "../utils/sessionManager.js";
 import { isMuseSparkModel } from "../providers/models/helpers.js";
 import { applyFingerprintTools } from "../utils/opencodeFingerprint.js";
 import { opencodeTlsFetch } from "../services/opencodeTlsClient.js";
+import { buildOpencodeUa, ensureOpencodeCliVersion } from "../utils/opencodeCliVersion.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import {
   normalizeResponsesInput,
@@ -16,9 +17,6 @@ import {
   coerceResponsesOutput,
 } from "../translator/formats/responsesApi.js";
 
-// OpenCode v2 UA shape: opencode/<channel>/<version>/<client>. Upstream rejects
-// the v1 "opencode/1.18.x" form with 403 FreeTierError since 2026-10-14.
-const OPENCODE_UA = "opencode/latest/2.3.2/cli";
 const OPENCODE_CLIENT = "cli";
 const MAX_SESSION_LENGTH = 256;
 const MAX_TOOL_NAME_LEN = 128;
@@ -465,6 +463,9 @@ export class OpenCodeExecutor extends BaseExecutor {
   // URL through when one is). Fail-open: without wreq-js the request still goes
   // out on native fetch instead of erroring here.
   async execute(args) {
+    // Refresh the UA version once before the retry loop; a no-op while fresh
+    // or pinned, and bounded by the resolver's lookup timeout when stale.
+    await ensureOpencodeCliVersion();
     const credentials = this.prepareRequestCredentials(args);
     const directFetch = (url, options, proxyUrl) => opencodeTlsFetch(url, {
       method: options.method,
@@ -541,7 +542,7 @@ export class OpenCodeExecutor extends BaseExecutor {
     const headers = {
       "Content-Type": "application/json",
       "Authorization": "Bearer public",
-      "User-Agent": isOpencodeDownstream ? downstreamUa : OPENCODE_UA,
+      "User-Agent": isOpencodeDownstream ? downstreamUa : buildOpencodeUa(),
       "x-opencode-client": lower["x-opencode-client"] || OPENCODE_CLIENT,
       "x-opencode-session": session,
       "x-opencode-session-id": session,

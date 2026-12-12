@@ -4,6 +4,21 @@ import { resetOpencodeTlsSession } from "../../open-sse/services/opencodeTlsClie
 
 const { nativeFetch } = vi.hoisted(() => ({ nativeFetch: vi.fn() }));
 
+// execute() awaits the OpenCode version poll via global fetch; answer it
+// locally (immediately, so fake timers are not involved) to stay offline.
+const originalFetch = globalThis.fetch;
+function stubOpencodeVersionPoll() {
+  vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+    if (String(url).includes("/repos/anomalyco/opencode/releases/latest")) {
+      return new Response(JSON.stringify({ tag_name: "v2.5.1" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return originalFetch(url, init);
+  }));
+}
+
 vi.mock("../../open-sse/services/lazyRuntime.js", () => ({
   loadRuntimeDep: async () => ({ createSession: async () => ({ fetch: nativeFetch }) }),
 }));
@@ -38,6 +53,7 @@ function liveResponse(options) {
 }
 
 beforeEach(() => {
+  stubOpencodeVersionPoll();
   vi.useFakeTimers();
   vi.stubEnv("NO_PROXY", "*");
   vi.stubEnv("no_proxy", "*");
@@ -49,6 +65,7 @@ afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 describe("OpenCode streaming timeout (#5334)", () => {

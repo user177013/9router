@@ -22,6 +22,21 @@ vi.mock("../../open-sse/services/opencodeTlsClient.js", () => ({
 
 const { OpenCodeExecutor, forgetOpencodeSession } = await import("../../open-sse/executors/opencode.js");
 
+// execute() awaits the OpenCode version poll via global fetch; answer it
+// locally (immediately, so fake timers are not involved) to stay offline.
+const originalFetch = globalThis.fetch;
+function stubOpencodeVersionPoll() {
+  vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+    if (String(url).includes("/repos/anomalyco/opencode/releases/latest")) {
+      return new Response(JSON.stringify({ tag_name: "v2.5.1" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return originalFetch(url, init);
+  }));
+}
+
 const OVERLOAD = JSON.stringify({
   error: {
     type: "server_error",
@@ -60,11 +75,13 @@ async function run(executor, log, credentials = {}) {
 
 describe("OpenCodeExecutor overload retry", () => {
   beforeEach(() => {
+    stubOpencodeVersionPoll();
     baseExecuteMock.mockReset();
     vi.useFakeTimers();
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 
@@ -162,12 +179,14 @@ describe("OpenCodeExecutor session invalidation", () => {
   let n = 0;
 
   beforeEach(() => {
+    stubOpencodeVersionPoll();
     baseExecuteMock.mockReset();
     vi.useFakeTimers();
     creds = { rawHeaders: { authorization: `Bearer test-${n++}` } };
   });
 
   afterEach(() => {
+    vi.unstubAllGlobals();
     vi.useRealTimers();
   });
 

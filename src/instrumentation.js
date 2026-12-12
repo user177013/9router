@@ -15,5 +15,10 @@ export async function register() {
 
     const { startModelCatalogSync } = await import("@/lib/modelCatalog/sync.js");
     startModelCatalogSync();
+
+    // Fresh process => first check is due immediately, so restart polls eagerly.
+    // Fire-and-forget: boot must never wait on the lookup timeout.
+    const { ensureOpencodeCliVersion } = await import("open-sse/utils/opencodeCliVersion.js");
+    void ensureOpencodeCliVersion().catch(() => {});
   }
 }

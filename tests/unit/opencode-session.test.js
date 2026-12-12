@@ -1,4 +1,19 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+// execute() awaits the OpenCode version poll via global fetch; answer it
+// locally so no unit test makes a real GitHub call.
+const originalFetch = globalThis.fetch;
+function stubOpencodeVersionPoll() {
+  vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+    if (String(url).includes("/repos/anomalyco/opencode/releases/latest")) {
+      return new Response(JSON.stringify({ tag_name: "v2.5.1" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return originalFetch(url, init);
+  }));
+}
 
 const { fetchMock } = vi.hoisted(() => ({
   fetchMock: vi.fn(),
@@ -40,11 +55,16 @@ function prepare(executor, overrides = {}) {
 }
 
 beforeEach(() => {
+  stubOpencodeVersionPoll();
   fetchMock.mockReset();
   fetchMock.mockResolvedValue(new Response("{}", {
     status: 200,
     headers: { "content-type": "application/json" },
   }));
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
 });
 
 describe("OpenCode Free Session ID Format", () => {
@@ -207,16 +227,16 @@ describe("OpenCode Free User-Agent Validation", () => {
   it("defaults User-Agent to the v2 CLI form for non-opencode downstream clients", () => {
     const executor = getExecutor("opencode");
     const headersNoUa = executor.buildHeaders({});
-    expect(headersNoUa["User-Agent"]).toBe("opencode/latest/2.3.2/cli");
+    expect(headersNoUa["User-Agent"]).toBe("opencode/latest/2.5.1/cli");
 
     const headersClaude = executor.buildHeaders({ rawHeaders: { "user-agent": "Claude-Code/1.0" } });
-    expect(headersClaude["User-Agent"]).toBe("opencode/latest/2.3.2/cli");
+    expect(headersClaude["User-Agent"]).toBe("opencode/latest/2.5.1/cli");
   });
 
   it("replaces v1-style opencode User-Agents, which upstream now rejects with 403", () => {
     const executor = getExecutor("opencode");
     for (const ua of ["opencode", "opencode/1.15.0", "opencode/1.18.31 ai-sdk/provider-utils/4.0.40 runtime/bun/1.3.14"]) {
-      expect(executor.buildHeaders({ rawHeaders: { "user-agent": ua } })["User-Agent"]).toBe("opencode/latest/2.3.2/cli");
+      expect(executor.buildHeaders({ rawHeaders: { "user-agent": ua } })["User-Agent"]).toBe("opencode/latest/2.5.1/cli");
     }
   });
 

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PROVIDERS } from "../../open-sse/config/providers.js";
 import { OpenCodeExecutor } from "../../open-sse/executors/opencode.js";
 import { proxyAwareFetch } from "../../open-sse/utils/proxyFetch.js";
@@ -7,6 +7,29 @@ import { OPENCODE_FINGERPRINT_TOOLS } from "../../open-sse/utils/opencodeFingerp
 vi.mock("../../open-sse/utils/proxyFetch.js", () => ({
   proxyAwareFetch: vi.fn(async () => ({ ok: true, status: 200, headers: { get: () => "" } })),
 }));
+
+// execute() awaits the OpenCode version poll via global fetch; answer it
+// locally so no unit test makes a real GitHub call.
+const originalFetch = globalThis.fetch;
+function stubOpencodeVersionPoll() {
+  vi.stubGlobal("fetch", vi.fn(async (url, init) => {
+    if (String(url).includes("/repos/anomalyco/opencode/releases/latest")) {
+      return new Response(JSON.stringify({ tag_name: "v2.5.1" }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      });
+    }
+    return originalFetch(url, init);
+  }));
+}
+
+beforeEach(() => {
+  stubOpencodeVersionPoll();
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
 
 // Break caught: opencode/muse-spark-1.3-contributor-free 400 because upstream
 // only accepts tool_choice "auto"; named/required/none must be demoted to "auto".

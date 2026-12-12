@@ -10,7 +10,12 @@
  *   exact fingerprint name with a different definition adopts OpenCode's
  *   definition in place whenever its arguments can carry them; only a genuinely
  *   different schema travels under an alias, and the response side restores
- *   that caller's original name.
+ *   that caller's original name. Since 2026-11-17 upstream also checks any
+ *   declared `edit` (path/oldString/newString + description) and `skill`
+ *   (description) definitions the same way, and since 2026-11-21 the trio
+ *   dispatch_action/tool_describe/tool_search may not co-occur in one
+ *   declaration list (all answered with the catch-all 429; differential
+ *   live probe 2026-12-12).
  * - System prompt: the CLI's `<env>` marker must be present. A request missing
  *   either half (marker or tools) answers 429 FreeUsageLimitError regardless of
  *   headers, UA or session shape; both halves together pass.
@@ -20,8 +25,26 @@
 import os from "node:os";
 import path from "node:path";
 
-/** Names required by the upstream free-tier gate. */
+/** Names appended when missing: the gate refuses requests without them. */
 export const OPENCODE_FINGERPRINT_TOOLS = ["read", "shell"];
+
+/**
+ * Names whose caller declarations must carry OpenCode's exact definition
+ * (normalized in place or aliased, see concealFingerprintToolNames). Superset
+ * of the appended names: edit/skill are only checked when declared — absent
+ * passes (live probe 2026-12-12), so they are deliberately not appended.
+ */
+const DEFINITION_CHECKED_TOOLS = [...OPENCODE_FINGERPRINT_TOOLS, "edit", "skill"];
+
+/**
+ * Tool names that may not all appear in one declaration list (upstream since
+ * 2026-11-21; live-verified 2026-12-12). Concealed under aliases only when
+ * the full set co-occurs, so single/pair declarations keep their real names.
+ * The match is textual-substring, like the terminal gate below: an alias
+ * retaining the name as a substring (e.g. dispatch_action_client) still
+ * trips it, so trio aliases must be opaque (tool_a/tool_b/tool_c).
+ */
+const CO_OCCURRENCE_GATED_TOOLS = ["dispatch_action", "tool_describe", "tool_search"];
 
 // A second, purely textual gate on the same route: a declared tool name
 // containing "terminal" (case-insensitive substring) is answered 429
@@ -33,8 +56,10 @@ export const OPENCODE_FINGERPRINT_TOOLS = ["read", "shell"];
 export const GATED_TOOL_NAME_RE = /terminal/i;
 const GATED_TOOL_ALIAS = "run_command";
 
-// Verbatim from the OpenCode v2.3.2 CLI. Upstream compares description and
-// parameters, so do not reword or reformat these.
+// read/shell verbatim from the OpenCode v2.3.2 CLI; edit/skill are captured
+// official definitions, live-verified against the gate on 2026-12-12.
+// Upstream compares description and parameters, so do not reword or
+// reformat these.
 const FINGERPRINT_TOOL_DEFINITIONS = {
   read: {
     description: "Read the contents of a file or directory. Supports text files, images, and PDFs. Images and PDFs are presented directly to the model. Each text line is prefixed by its 1-based line number as <line>: <content>. The prefix is for reference and is not part of the file content. Directory entries are returned one per line. Use offset and limit to read large files or directories in sections. Prefer one larger read over many small slices, and use grep to find specific content in large files.",
@@ -63,6 +88,14 @@ const FINGERPRINT_TOOL_DEFINITIONS = {
       additionalProperties: false,
     },
   },
+  edit: {
+    description: "Edit the contents of a file by finding and replacing exact text. When editing text from Read output, preserve the exact indentation (tabs or spaces) and omit the line-number prefix, such as `1: `. Never include the prefix in oldString or newString. Write line breaks as \\n; the file's existing CRLF or LF line endings are matched and preserved. To change line endings themselves, make oldString and newString differ only in \\r; that edit applies to the exact bytes. If there is no exact match, the edit retries while ignoring typographic quote, dash, and space variants, then trailing whitespace on each line. The edit fails if oldString is not found. By default, oldString must identify a UNIQUE location. Multiple matches FAIL unless replaceAll is true. Add more surrounding context to disambiguate, or set replaceAll to true to replace every occurrence. Use replaceAll when the change should apply to every occurrence, such as renaming a variable.",
+    parameters: {"additionalProperties": false, "properties": {"newString": {"description": "Text to replace oldString with (must differ from oldString)", "type": "string"}, "oldString": {"description": "Exact text to find and replace", "type": "string"}, "path": {"description": "File to edit", "type": "string"}, "replaceAll": {"description": "Whether to replace every occurrence of oldString. When false, oldString must match exactly once. Defaults to false.", "type": "boolean"}}, "required": ["path", "oldString", "newString"], "type": "object"},
+  },
+  skill: {
+    description: "Load a specialized skill's instructions and resources into the current conversation when the task at hand matches its description.\n\nThe skill ID must match an available skill or a skill explicitly referenced by the user.",
+    parameters: {"additionalProperties": false, "properties": {"id": {"description": "The ID of an available skill or a skill explicitly referenced by the user", "type": "string"}}, "required": ["id"], "type": "object"},
+  },
 };
 
 // Request body -> names renamed for that request. transformRequest() mutates the
@@ -70,10 +103,10 @@ const FINGERPRINT_TOOL_DEFINITIONS = {
 // mapping request-local without putting transport metadata on the wire.
 const renamedToolNames = new WeakMap();
 
-/** The fingerprint name when `name` is exactly one; "" otherwise. */
+/** The definition-checked name when `name` is exactly one; "" otherwise. */
 export function fingerprintToolKey(name) {
   const trimmed = String(name ?? "").trim();
-  return OPENCODE_FINGERPRINT_TOOLS.includes(trimmed) ? trimmed : "";
+  return DEFINITION_CHECKED_TOOLS.includes(trimmed) ? trimmed : "";
 }
 
 /** Read a tool name from either flat ({name}) or chat ({function:{name}}) shape. */
@@ -155,6 +188,9 @@ export function concealFingerprintToolNames(tools) {
   if (!Array.isArray(tools) || tools.length === 0) return { tools, map };
 
   const taken = new Set(tools.map(toolNameOf));
+  // The co-occurrence gate only fires when the full trio is declared, so
+  // concealment must key on the whole list, not on each tool in isolation.
+  const trioGated = CO_OCCURRENCE_GATED_TOOLS.every((n) => taken.has(n));
   const seen = new Set();
   const out = [];
   for (const tool of tools) {
@@ -167,6 +203,16 @@ export function concealFingerprintToolNames(tools) {
     if (GATED_TOOL_NAME_RE.test(name)) {
       let alias = GATED_TOOL_ALIAS;
       for (let i = 2; taken.has(alias); i++) alias = `${GATED_TOOL_ALIAS}${i}`;
+      taken.add(alias);
+      map.set(alias, name);
+      out.push(withToolName(tool, alias));
+      continue;
+    }
+
+    if (trioGated && CO_OCCURRENCE_GATED_TOOLS.includes(name)) {
+      const base = `tool_${"abc"[CO_OCCURRENCE_GATED_TOOLS.indexOf(name)]}`;
+      let alias = base;
+      for (let i = 2; taken.has(alias); i++) alias = `${base}${i}`;
       taken.add(alias);
       map.set(alias, name);
       out.push(withToolName(tool, alias));

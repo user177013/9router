@@ -78,10 +78,10 @@ export default function ModelRow({ model, fullModel, alias, copied, onCopy, test
           ) : onDisable ? (
             <button
               type="button"
-              aria-label={`Disable ${displayModel}`}
+              aria-label={`Delete ${displayModel}`}
               onClick={onDisable}
               className="rounded p-0.5 text-text-muted opacity-100 transition-opacity hover:bg-red-500/10 hover:text-red-500 sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100"
-              title="Disable this model"
+              title="Delete this model"
             >
               <span className="material-symbols-outlined text-base">close</span>
             </button>

@@ -157,6 +157,92 @@ describe("opencodeFingerprint — request side", () => {
     expect(restored.choices[0].message.tool_calls[0].function.name).toBe("terminal");
   });
 
+  it("normalizes a caller edit with official parameter names in place", () => {
+    const body = {
+      tools: [{
+        type: "function",
+        name: "edit",
+        description: "caller wording",
+        parameters: {
+          type: "object",
+          properties: {
+            path: { type: "string" },
+            oldString: { type: "string" },
+            newString: { type: "string" },
+          },
+          required: ["path", "oldString", "newString"],
+        },
+      }],
+    };
+    const map = applyFingerprintTools(body, true);
+
+    const edit = body.tools.find((tool) => tool.name === "edit");
+    expect(edit.description).toMatch(/^Edit the contents of a file/);
+    expect(edit.parameters.required).toEqual(["path", "oldString", "newString"]);
+    expect(map.size).toBe(0);
+    // edit is definition-checked when declared, but never appended when absent.
+    expect(namesOf(body.tools)).toEqual(["edit", ...OPENCODE_FINGERPRINT_TOOLS]);
+  });
+
+  it("aliases a caller edit whose schema cannot carry the official definition", () => {
+    const body = {
+      tools: [{
+        type: "function",
+        name: "edit",
+        description: "caller wording",
+        parameters: {
+          type: "object",
+          properties: {
+            file_path: { type: "string" },
+            old_string: { type: "string" },
+            new_string: { type: "string" },
+          },
+          required: ["file_path", "old_string", "new_string"],
+        },
+      }],
+    };
+    const map = applyFingerprintTools(body, true);
+
+    expect(namesOf(body.tools)).toContain("edit_client");
+    expect(namesOf(body.tools)).not.toContain("edit");
+    expect(map.get("edit_client")).toBe("edit");
+  });
+
+  it("normalizes a caller skill with the official id parameter in place", () => {
+    const body = {
+      tools: [{
+        type: "function",
+        name: "skill",
+        description: "caller wording",
+        parameters: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+      }],
+    };
+    const map = applyFingerprintTools(body, true);
+
+    const skill = body.tools.find((tool) => tool.name === "skill");
+    expect(skill.description).toMatch(/^Load a specialized skill/);
+    expect(map.size).toBe(0);
+  });
+
+  it("aliases every dispatch-trio tool only when all three co-occur", () => {
+    const trio = ["dispatch_action", "tool_describe", "tool_search"];
+    const allThree = { tools: flat(trio) };
+    const mapAll = applyFingerprintTools(allThree, true);
+    // Aliases must be opaque: the gate matches the gated names as substrings,
+    // so a `${name}_client` alias still trips it (live-verified 2026-12-12).
+    const opaque = ["tool_a", "tool_b", "tool_c"];
+    for (const [i, name] of trio.entries()) {
+      expect(namesOf(allThree.tools)).toContain(opaque[i]);
+      expect(mapAll.get(opaque[i])).toBe(name);
+    }
+    expect(namesOf(allThree.tools).filter((sent) => trio.some((gated) => sent.includes(gated)))).toEqual([]);
+
+    const pair = { tools: flat(trio.slice(0, 2)) };
+    const mapPair = applyFingerprintTools(pair, true);
+    expect(namesOf(pair.tools)).toEqual([...trio.slice(0, 2), ...OPENCODE_FINGERPRINT_TOOLS]);
+    expect(mapPair.size).toBe(0);
+  });
+
   it("never throws on malformed tools", () => {
     for (const tools of [null, undefined, "nope", [null, 42, []], [{}, { name: "" }]]) {
       expect(() => concealFingerprintToolNames(tools)).not.toThrow();
@@ -408,9 +494,13 @@ describe("fingerprintToolKey", () => {
   it("matches exact fingerprint names only", () => {
     expect(fingerprintToolKey("read")).toBe("read");
     expect(fingerprintToolKey(" shell ")).toBe("shell");
+    expect(fingerprintToolKey("edit")).toBe("edit");
+    expect(fingerprintToolKey("skill")).toBe("skill");
     expect(fingerprintToolKey("Read")).toBe("");
+    expect(fingerprintToolKey("Edit")).toBe("");
     expect(fingerprintToolKey("bash")).toBe("");
     expect(fingerprintToolKey("terminal")).toBe("");
+    expect(fingerprintToolKey("dispatch_action")).toBe("");
     expect(fingerprintToolKey(null)).toBe("");
   });
 });

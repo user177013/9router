@@ -47,6 +47,31 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function RetryAfterReset({ resetAt }) {
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    if (!resetAt) return undefined;
+    const id = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(id);
+  }, [resetAt]);
+  if (!resetAt) return null;
+  const remainingSec = Math.max(0, Math.floor((resetAt - now) / 1000));
+  const pad = (n) => String(n).padStart(2, "0");
+  const countdown = `${pad(Math.floor(remainingSec / 3600))}:${pad(Math.floor(remainingSec / 60) % 60)}:${pad(remainingSec % 60)}`;
+  const when = new Intl.DateTimeFormat(undefined, {
+    day: "2-digit", month: "short", year: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false, timeZoneName: "shortOffset",
+  }).format(new Date(resetAt));
+  return (
+    <span
+      className="inline-flex shrink-0 items-center rounded-md bg-amber-500/10 px-2 py-0.5 text-xs font-medium text-amber-600 tabular-nums dark:text-amber-400"
+      title={`Retry-after resets at ${when}`}
+    >
+      reset in {countdown} ({when})
+    </span>
+  );
+}
+
 const RECONNECT_UNSUPPORTED_PROVIDERS = new Set(["kiro", "cursor", "zed", "gitlab", "codex", "xai", "trae", "windsurf", "xiaomi-mimo"]);
 
 export default function ProviderDetailPage() {
@@ -75,8 +100,10 @@ export default function ProviderDetailPage() {
   const [headerImgError, setHeaderImgError] = useState(false);
   const [modelTestResults, setModelTestResults] = useState({});
   const [modelsTestError, setModelsTestError] = useState("");
+  const [modelsTestResetAt, setModelsTestResetAt] = useState(null);
   const [testingModelIds, setTestingModelIds] = useState(() => new Set());
   const [showAddCustomModel, setShowAddCustomModel] = useState(false);
+  const [showDisabledModels, setShowDisabledModels] = useState(false);
   const [selectedConnectionIds, setSelectedConnectionIds] = useState([]);
   const [bulkProxyPoolId, setBulkProxyPoolId] = useState("__none__");
   const [bulkUpdatingProxy, setBulkUpdatingProxy] = useState(false);
@@ -1239,9 +1266,11 @@ export default function ProviderDetailPage() {
       const data = await res.json();
       setModelTestResults((prev) => ({ ...prev, [modelId]: data.ok ? "ok" : "error" }));
       setModelsTestError(data.ok ? "" : (data.error || "Model not reachable"));
+      setModelsTestResetAt(data.ok ? null : (data.retryAfterResetAt || null));
     } catch {
       setModelTestResults((prev) => ({ ...prev, [modelId]: "error" }));
       setModelsTestError("Network error");
+      setModelsTestResetAt(null);
     } finally {
       setTestingModelIds((prev) => { const n = new Set(prev); n.delete(modelId); return n; });
     }
@@ -1411,23 +1440,34 @@ export default function ProviderDetailPage() {
           );
         })()}
 
-        {/* Disabled models — restorable */}
+        {/* Deleted (disabled) models — collapsed by default so the X delete
+            truly clears clutter; expanding restores a misclick. */}
         {disabledDisplayModels.length > 0 && (
           <div className="w-full mt-2">
-            <p className="text-xs text-text-muted mb-2">Disabled models ({disabledDisplayModels.length}):</p>
-            <div className="flex flex-wrap gap-2">
-              {disabledDisplayModels.map((m) => (
-                <button
-                  key={m.id}
-                  onClick={() => handleEnableModel(m.id)}
-                  className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
-                  title="Restore model"
-                >
-                  <span className="material-symbols-outlined text-[13px]">add</span>
-                  {m.id}
-                </button>
-              ))}
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowDisabledModels((v) => !v)}
+              className="flex items-center gap-1 text-xs text-text-muted hover:text-text-main transition-colors"
+              title={showDisabledModels ? "Hide deleted models" : "Show deleted models"}
+            >
+              <span className="material-symbols-outlined text-[14px]">{showDisabledModels ? "expand_less" : "expand_more"}</span>
+              {showDisabledModels ? "Hide" : "Show"} deleted models ({disabledDisplayModels.length})
+            </button>
+            {showDisabledModels && (
+              <div className="flex flex-wrap gap-2 mt-2">
+                {disabledDisplayModels.map((m) => (
+                  <button
+                    key={m.id}
+                    onClick={() => handleEnableModel(m.id)}
+                    className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-dashed border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
+                    title="Restore model"
+                  >
+                    <span className="material-symbols-outlined text-[13px]">add</span>
+                    {m.id}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         )}
       </div>
@@ -1924,7 +1964,10 @@ export default function ProviderDetailPage() {
         </div>
         {!!modelsTestError && (
           <div className="mb-3">
-            <p className="text-xs text-red-500 break-words">{modelsTestError}</p>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <p className="text-xs text-red-500 break-words min-w-0">{modelsTestError}</p>
+              <RetryAfterReset key={modelsTestResetAt || "none"} resetAt={modelsTestResetAt} />
+            </div>
             {/RegionError|hosted in China|regionNotAllowed/i.test(modelsTestError) && (() => {
               const str = typeof modelsTestError === "string" ? modelsTestError : JSON.stringify(modelsTestError);
               const linkMatch = str.match(/https:\/\/opencode\.ai\/workspace\/[^\s"')]+/);

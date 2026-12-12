@@ -56,6 +56,24 @@ async function getInternalHeaders() {
   return headers;
 }
 
+/**
+ * Epoch ms at which a retry-after response resets, or null when absent/invalid.
+ * A numeric retry-after is anchored on the response Date header (not local
+ * clock) so upstream clock skew does not shift the displayed reset time.
+ */
+export function parseRetryAfterResetAt(headers, now = Date.now()) {
+  const raw = typeof headers?.get === "function" ? headers.get("retry-after") : headers?.["retry-after"];
+  if (raw == null || String(raw).trim() === "") return null;
+  const value = String(raw).trim();
+  if (/^\d+$/.test(value)) {
+    const dateHeader = typeof headers?.get === "function" ? headers.get("date") : headers?.date;
+    const base = dateHeader ? Date.parse(dateHeader) : NaN;
+    return (Number.isFinite(base) ? base : now) + Number(value) * 1000;
+  }
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
 export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:${process.env.PORT || UPDATER_CONFIG.appPort}`) {
   const headers = await getInternalHeaders();
   const start = Date.now();
@@ -74,7 +92,8 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
 
     if (!res.ok) {
       const detail = parsed?.error?.message || parsed?.error || rawText;
-      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
+      const retryAfterResetAt = parseRetryAfterResetAt(res.headers);
+      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status, ...(retryAfterResetAt ? { retryAfterResetAt } : {}) };
     }
     const hasEmbedding = Array.isArray(parsed?.data) && parsed.data.length > 0 && Array.isArray(parsed.data[0]?.embedding);
     if (!hasEmbedding) {
@@ -97,7 +116,8 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
 
     if (!res.ok) {
       const detail = parsed?.error?.message || parsed?.msg || parsed?.message || parsed?.error || rawText;
-      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
+      const retryAfterResetAt = parseRetryAfterResetAt(res.headers);
+      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status, ...(retryAfterResetAt ? { retryAfterResetAt } : {}) };
     }
 
     const hasImages = Array.isArray(parsed?.data) && parsed.data.length > 0;
@@ -126,7 +146,8 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
 
     if (!res.ok) {
       const detail = parsed?.error?.message || parsed?.msg || parsed?.message || parsed?.error || rawText;
-      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
+      const retryAfterResetAt = parseRetryAfterResetAt(res.headers);
+      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status, ...(retryAfterResetAt ? { retryAfterResetAt } : {}) };
     }
 
     const text = typeof parsed?.text === "string" ? parsed.text : "";
@@ -171,7 +192,8 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
 
     if (!res.ok) {
       const detail = parsed?.error?.message || parsed?.msg || parsed?.message || parsed?.error || rawText;
-      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status };
+      const retryAfterResetAt = parseRetryAfterResetAt(res.headers);
+      return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 240)}` : ""}`, status: res.status, ...(retryAfterResetAt ? { retryAfterResetAt } : {}) };
     }
 
     const answerMap = isFieldsShape
@@ -219,7 +241,8 @@ export async function pingModelByKind(model, kind, baseUrl = `http://127.0.0.1:$
 
   if (!res.ok) {
     const detail = parsed?.error?.message || parsed?.msg || parsed?.message || parsed?.error || rawText;
-    return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 500)}` : ""}`, status: res.status };
+    const retryAfterResetAt = parseRetryAfterResetAt(res.headers);
+    return { ok: false, latencyMs, error: `HTTP ${res.status}${detail ? `: ${String(detail).slice(0, 500)}` : ""}`, status: res.status, ...(retryAfterResetAt ? { retryAfterResetAt } : {}) };
   }
 
   const providerStatus = parsed?.status;

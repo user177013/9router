@@ -7,11 +7,11 @@ import { CONSOLE_LOG_CONFIG } from "@/shared/constants/config";
 import { topmostAnchor, isPinnedToBottom } from "@/shared/utils/scrollFollow";
 
 const LOG_LEVEL_COLORS = {
-  LOG: "text-green-400",
-  INFO: "text-blue-400",
-  WARN: "text-yellow-400",
-  ERROR: "text-red-400",
-  DEBUG: "text-purple-400",
+  LOG: "text-green-600 dark:text-green-400",
+  INFO: "text-blue-700 dark:text-blue-400",
+  WARN: "text-amber-700 dark:text-amber-400",
+  ERROR: "text-red-700 dark:text-red-400",
+  DEBUG: "text-purple-700 dark:text-purple-400",
 };
 
 // Filter toggles, ordered by severity. `dot` reuses the level color so the
@@ -53,7 +53,7 @@ let nextLogId = 1;
 function colorLine(line) {
   const match = line.match(/\[(\w+)\]/g);
   const levelTag = match ? match[1]?.replace(/\[|\]/g, "") : null;
-  const color = LOG_LEVEL_COLORS[levelTag] || "text-green-400";
+  const color = LOG_LEVEL_COLORS[levelTag] || "text-green-600 dark:text-green-400";
   return <span className={color}>{line}</span>;
 }
 

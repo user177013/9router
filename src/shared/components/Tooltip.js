@@ -1,14 +1,17 @@
 "use client";
 
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
 export default function Tooltip({ text, children, position = "top", color, maxWidth }) {
   const anchorRef = useRef(null);
+  const timerRef = useRef(null);
   const [style, setStyle] = useState(null);
 
+  useEffect(() => () => window.clearTimeout(timerRef.current), []);
+
   // Render via portal + fixed positioning so overflow/scroll ancestors can't clip the bubble
-  const handleMouseEnter = () => {
+  const show = () => {
     const rect = anchorRef.current?.getBoundingClientRect();
     if (!rect) return;
     const midX = rect.left + rect.width / 2;
@@ -21,12 +24,24 @@ export default function Tooltip({ text, children, position = "top", color, maxWi
     setStyle({ position: "fixed", ...pos });
   };
 
+  const scheduleShow = () => {
+    window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(show, SHOW_DELAY_MS);
+  };
+
+  const hide = () => {
+    window.clearTimeout(timerRef.current);
+    setStyle(null);
+  };
+
   return (
     <div
       ref={anchorRef}
       className="relative inline-flex"
-      onMouseEnter={handleMouseEnter}
-      onMouseLeave={() => setStyle(null)}
+      onMouseEnter={scheduleShow}
+      onMouseLeave={hide}
+      onFocus={show}
+      onBlur={hide}
     >
       {children}
       {style && createPortal(

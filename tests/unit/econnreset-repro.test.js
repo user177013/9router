@@ -141,6 +141,23 @@ describe("B. read-phase ECONNRESET (stream dies mid-body)", () => {
 });
 
 describe("C. dead proxy", () => {
+  it("reports a proxy failure before a successful direct fallback", async () => {
+    const proxyErrors = [];
+    const res = await proxyAwareFetch(okUrl, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(BODY),
+    }, {
+      enabled: true,
+      url: proxyUrl,
+      onProxyFailure: (error) => proxyErrors.push(error),
+    });
+
+    expect(res.status).toBe(200);
+    expect(proxyErrors).toHaveLength(1);
+    expect(proxyErrors[0].message).toMatch(/ECONNRESET|socket|fetch failed/i);
+  });
+
   it("falls back to direct and succeeds when the channel is not strict", async () => {
     const res = await proxyAwareFetch(okUrl, {
       method: "POST",

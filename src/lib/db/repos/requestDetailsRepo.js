@@ -140,9 +140,9 @@ async function flushToDatabase() {
   }
 }
 
-export async function saveRequestDetail(detail) {
+export async function saveRequestDetail(detail, { force = false } = {}) {
   const config = await getObservabilityConfig();
-  if (!config.enabled) {return;}
+  if (!config.enabled && !force) {return;}
 
   writeBuffer.push(detail);
 

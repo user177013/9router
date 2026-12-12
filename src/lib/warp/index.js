@@ -14,6 +14,9 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "../dataDir.js";
+import { createWarpDiagnosticRecord, isWarpTransportError } from "./diagnostics.js";
+
+export { isWarpTransportError };
 
 // 40000 is WARP's own local-proxy default (warp-svc) — must not collide.
 const PROXY_PORT = Number(process.env.WARP_PROXY_PORT) > 0 ? Number(process.env.WARP_PROXY_PORT) : 42901;
@@ -27,6 +30,7 @@ const DEFAULT_MAX_HOPS = 3;
 // Hard backstop: even a stuck in-flight stream must not pin a retired slot
 // forever. Bounded by the undici keep-alive / stall timeouts in practice.
 const RETIRE_TIMEOUT_MS = 5 * 60 * 1000;
+const MAX_STDERR_CHARS = 4096;
 
 const dir = path.join(getDataDir(), "warp");
 const binDir = path.join(dir, "bin");
@@ -54,6 +58,22 @@ const RESTART_DELAY_MS = 3000;
 
 function log(tag, msg) {
   console.log(`${new Date().toISOString().slice(11, 23)} [WARP] ${tag} | ${msg}`);
+}
+
+export function logWarpDiagnostic(event, error, context = {}) {
+  const record = createWarpDiagnosticRecord(event, error, context);
+  log(event, record.response.error);
+  return import("../db/repos/requestDetailsRepo.js")
+    .then(({ saveRequestDetail }) => saveRequestDetail(record, { force: true }))
+    .catch((persistError) => {
+      console.error(`[WARP] LOG | failed to persist ${event}: ${persistError.message || persistError}`);
+    });
+}
+
+function stderrTail(value) {
+  return String(value || "")
+    .replace(/(private[\s_-]*key|token|secret|password)\s*[:=]\s*[^\s,;]+/gi, "$1=[redacted]")
+    .slice(-MAX_STDERR_CHARS);
 }
 
 function binName(name) {
@@ -96,7 +116,7 @@ async function ensureRuntime() {
   try {
     await autoInstallPromise;
   } catch (e) {
-    log("INSTALL", `auto-install failed: ${String(e.message || e)}`);
+    logWarpDiagnostic("INSTALL", `auto-install failed: ${String(e.message || e)}`);
   }
   wgcf = findBin("wgcf");
   wireproxy = findBin("wireproxy");
@@ -128,28 +148,31 @@ function run(bin, args, timeoutMs = 60 * 1000) {
 // Egress identity as seen by the internet: fetch the Cloudflare trace through
 // the given slot's wireproxy HTTP proxy. Returns null while that slot is not ready.
 async function warpTrace(port) {
-  try {
-    const { ProxyAgent, request } = await import("undici");
-    const dispatcher = new ProxyAgent(urlFor(port));
-    const res = await request(TRACE_URL, { dispatcher, headersTimeout: 8000, bodyTimeout: 8000 });
-    const text = await res.body.text();
-    const kv = Object.fromEntries(text.split("\n").map((l) => l.split("=")).filter((p) => p.length === 2));
-    return kv.warp === "on" || kv.warp === "plus" ? { ip: kv.ip || null, warp: kv.warp } : null;
-  } catch {
-    return null;
-  }
+  const { ProxyAgent, request } = await import("undici");
+  const dispatcher = new ProxyAgent(urlFor(port));
+  const res = await request(TRACE_URL, { dispatcher, headersTimeout: 8000, bodyTimeout: 8000 });
+  const text = await res.body.text();
+  const kv = Object.fromEntries(text.split("\n").map((l) => l.split("=")).filter((p) => p.length === 2));
+  return kv.warp === "on" || kv.warp === "plus" ? { ip: kv.ip || null, warp: kv.warp } : null;
 }
 
 async function waitReady(port, deadlineMs = READY_TIMEOUT_MS) {
   const deadline = Date.now() + deadlineMs;
+  let lastProbeError = null;
   while (Date.now() < deadline) {
     // Our child for this slot exiting mid-wait (e.g. port already bound by
     // another process) must fail fast, not ride a foreign listener to fake success.
     if (!state.tunnels.has(port)) return null;
-    const trace = await warpTrace(port);
-    if (trace) return trace;
+    try {
+      const trace = await warpTrace(port);
+      if (trace) return trace;
+      lastProbeError = null;
+    } catch (error) {
+      lastProbeError = error;
+    }
     await new Promise((r) => setTimeout(r, 1000));
   }
+  if (lastProbeError) throw lastProbeError;
   return null;
 }
 
@@ -159,17 +182,33 @@ function writeWireproxyConf(port) {
 }
 
 function spawnChild(port, wireproxy) {
-  const child = spawn(wireproxy, ["-c", confPathFor(port), "-s"], { cwd: dir, windowsHide: true, stdio: "ignore" });
-  child.on("exit", (code, signal) => {
+  const child = spawn(wireproxy, ["-c", confPathFor(port), "-s"], { cwd: dir, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
+  const tunnel = { child, startedAt: new Date().toISOString(), stderr: "" };
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk) => {
+    tunnel.stderr = `${tunnel.stderr}${chunk}`.slice(-MAX_STDERR_CHARS);
+  });
+  child.on("error", (error) => {
+    const current = state.tunnels.get(port);
+    if (!current || current.child !== child) return;
+    state.tunnels.delete(port);
+    logWarpDiagnostic("WIREPROXY_SPAWN", error, { port, stderr: stderrTail(tunnel.stderr) });
+  });
+  child.on("close", (code, signal) => {
     const t = state.tunnels.get(port);
     if (!t || t.child !== child) return;
     state.tunnels.delete(port);
-    log("EXIT", `wireproxy[${port}] exited (code=${code ?? "?"} signal=${signal ?? "-"})`);
+    logWarpDiagnostic("WIREPROXY_EXIT", `wireproxy[${port}] exited (code=${code ?? "?"} signal=${signal ?? "-"})`, {
+      port,
+      code,
+      signal,
+      stderr: stderrTail(tunnel.stderr),
+    });
     // Only the active slot auto-restarts; a draining/retired slot is expected to
     // die (we kill it deliberately) and must not resurrect itself.
     if (port === state.activePort) scheduleRestart(port);
   });
-  state.tunnels.set(port, { child, startedAt: new Date().toISOString() });
+  state.tunnels.set(port, tunnel);
   return child;
 }
 
@@ -190,7 +229,7 @@ function scheduleRestart(port) {
     try {
       await start(port);
     } catch (e) {
-      log("RESTART", `auto-restart [${port}] failed: ${String(e.message || e)}`);
+      logWarpDiagnostic("RESTART", `auto-restart [${port}] failed: ${String(e.message || e)}`, { port, code: e.code });
     }
   }, RESTART_DELAY_MS);
   restartTimers.set(port, timer);
@@ -266,10 +305,19 @@ async function bootTunnel(port) {
   writeWireproxyConf(port);
   await killStaleWireproxy(port);
   spawnChild(port, wireproxy);
-  const trace = await waitReady(port);
+  let trace;
+  try {
+    trace = await waitReady(port);
+  } catch (error) {
+    stopChild(port);
+    logWarpDiagnostic("READINESS", error, { port, code: error.code });
+    throw new Error(`WARP readiness probe failed: ${error.message || error}`);
+  }
   if (!trace) {
     stopChild(port);
-    throw new Error(`wireproxy tunnel not ready within ${READY_TIMEOUT_MS / 1000}s (port ${port} in use? network blocked?)`);
+    const error = new Error(`wireproxy tunnel not ready within ${READY_TIMEOUT_MS / 1000}s (port ${port} in use? network blocked?)`);
+    logWarpDiagnostic("READINESS", error, { port });
+    throw error;
   }
   state.lastIp = trace.ip;
   state.lastError = null;
@@ -297,7 +345,7 @@ export async function ensureStarted() {
     .then(() => true)
     .catch((e) => {
       state.lastError = String(e.message || e);
-      log("START", `failed: ${state.lastError}`);
+      logWarpDiagnostic("START", `failed: ${state.lastError}`, { port: state.activePort, code: e.code });
       return false;
     })
     .finally(() => { state.starting = null; });
@@ -347,14 +395,14 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
     const reg = await registerNewAccount();
     if (!reg.ok) {
       last = { ok: false, error: reg.error };
-      log("HOP", `registration failed: ${reg.error}`);
+      logWarpDiagnostic("HOP_REGISTRATION", reg.error, { port: newPort, attempt });
       break;
     }
 
     const gen = await generateProfile();
     if (!gen.ok) {
       last = { ok: false, error: gen.error };
-      log("HOP", `profile generation failed: ${gen.error}`);
+      logWarpDiagnostic("HOP_PROFILE", gen.error, { port: newPort, attempt });
       break;
     }
 
@@ -363,7 +411,7 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
       trace = await bootTunnel(newPort);
     } catch (e) {
       last = { ok: false, error: String(e.message || e) };
-      log("HOP", `tunnel not ready after hop: ${last.error}`);
+      logWarpDiagnostic("HOP_TUNNEL", last.error, { port: newPort, attempt, code: e.code });
       break;
     }
 

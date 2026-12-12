@@ -35,6 +35,15 @@ export function isStaleSocketError(error) {
   return STALE_SOCKET_ERROR_SUBSTRINGS.some((sub) => msg.includes(sub));
 }
 
+async function reportProxyFailure(error, proxyOptions) {
+  if (typeof proxyOptions?.onProxyFailure !== "function") return;
+  try {
+    await proxyOptions.onProxyFailure(error);
+  } catch (reportError) {
+    console.error(`[ProxyFetch] Proxy failure reporting failed: ${reportError?.message || reportError}`);
+  }
+}
+
 // Always fetch through the package's own undici instance so fetch and the
 // Agents below come from the same copy — dispatcher options are only guaranteed
 // to match within one undici version.
@@ -523,6 +532,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=adapter | proxy=${via || safeProxyHost(proxyUrl)} | status=${res?.status}`);
       return res;
     } catch (err) {
+      await reportProxyFailure(err, proxyOptions);
       if (proxyOptions?.strictProxy === true) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${err.message}`);
       }
@@ -537,6 +547,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       try {
         return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
       } catch (proxyError) {
+        await reportProxyFailure(proxyError, proxyOptions);
         if (proxyOptions?.strictProxy === true) {
           throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);
         }
@@ -557,6 +568,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     try {
       return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
     } catch (proxyError) {
+      await reportProxyFailure(proxyError, proxyOptions);
       // If strictProxy is enabled, fail hard instead of falling back to direct
       if (proxyOptions?.strictProxy === true) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);

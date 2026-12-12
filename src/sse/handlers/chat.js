@@ -30,7 +30,7 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
-import { maybeHopRetry, activeWarpPortFor, acquireWarpPort, releaseWarpPort } from "@/lib/warp";
+import { maybeHopRetry, activeWarpPortFor, acquireWarpPort, releaseWarpPort, isWarpTransportError, logWarpDiagnostic } from "@/lib/warp";
 
 /**
  * Keep a retired WARP slot alive until this response's body fully settles,
@@ -400,6 +400,13 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
           testStatus: "active"
         });
       },
+      onProxyFailure: warpPort
+        ? (error) => logWarpDiagnostic("PROXY_FETCH", error, {
+          port: warpPort,
+          upstreamProvider: provider,
+          upstreamModel: model,
+        })
+        : undefined,
       onRequestSuccess: async () => {
         await clearAccountError(credentials.connectionId, credentials, model);
         // "Consecutive" strikes: a success clears the breaker for this pair.
@@ -408,6 +415,15 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     });
 
     if (result.success) return holdPortUntil(warpPort, result.response);
+
+    if (warpPort && isWarpTransportError(result.error)) {
+      logWarpDiagnostic("REQUEST_TRANSPORT", result.error, {
+        port: warpPort,
+        upstreamProvider: provider,
+        upstreamModel: model,
+        upstreamStatus: result.status,
+      });
+    }
 
     // WARP hop: rotate the egress identity and retry the same connection
     // before locking the account / moving to the next one.

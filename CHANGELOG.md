@@ -1,6 +1,9 @@
 # Unreleased
  
 ## Features
+- **Models**: use live provider catalogs to resolve model capabilities, thinking levels, and token limits for compatible routes and model listings.
+- **OpenCode**: keep the free-lane User-Agent current by polling the live CLI version.
+- **WARP**: rotate tunnel identity with blue-green cutover and drain in-flight requests before retiring the old slot.
 - **Console**: add a Token Refresh filter to hide info-level refresh noise while keeping warnings and errors visible.
 - **Usage**: show the recorded date range beneath the All-Time overview cards.
 - **OpenRouter**: retry transient shared-pool 429s and hand platform limits off for account rotation.
@@ -17,6 +20,10 @@
 - **Usage**: `/api/usage/request-details` returns full request/response payloads by default for live debugging. Set `REDACT_REQUEST_PAYLOADS=true` to restore the v0.5.59 redaction (payload fields replaced with `{ redacted: true }`).
  
 ## Fixes
+- **WARP**: test pools against the active tunnel slot and persist transport diagnostics.
+- **OpenCode**: match current tool-definition gates, conceal the blocked dispatch trio, and show retry-after reset times and deleted models clearly.
+- **Models**: honor live capabilities when selecting compatible routes.
+- **Dashboard**: restore usage-topology animations and refine tooltip and filter-row styling.
 - **Relay**: strip client IP-identity headers before forwarding requests upstream.
 - **Usage**: track streaming request details as streaming, then record termination errors or client aborts instead of leaving a stuck placeholder.
 - **Connections**: stabilize the toolbar and improve connection-row readability.

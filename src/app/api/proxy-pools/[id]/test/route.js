@@ -43,9 +43,28 @@ export async function POST(request, { params }) {
       return NextResponse.json({ error: "Proxy pool not found" }, { status: 404 });
     }
 
+    let testProxyUrlValue = proxyPool.proxyUrl;
+    if (proxyPool.type === "warp") {
+      // The stored WARP URL is just a pool marker. After a blue-green hop the
+      // live tunnel may have moved to the sibling slot, so test the active URL
+      // instead — otherwise the test dials the reaped marker port and fails
+      // with ECONNREFUSED even though the tunnel is up on the sibling slot.
+      // ensureStarted() resolves false (never throws) when boot fails, so
+      // only override the URL when it actually reports a live tunnel.
+      const { ensureStarted, getActiveWarpUrl, getStatus } = await import("@/lib/warp");
+      try {
+        if (await ensureStarted()) {
+          testProxyUrlValue = getActiveWarpUrl();
+        } else {
+          console.error(`[proxy-pool-test] WARP engine not running: ${getStatus()?.lastError || "tunnel not ready"}`);
+        }
+      } catch (e) {
+        console.error(`[proxy-pool-test] WARP engine start failed: ${e?.message || e}`);
+      }
+    }
     const result = proxyPool.type === "vercel" || proxyPool.type === "cloudflare" || proxyPool.type === "deno" || proxyPool.type === "netlify"
-      ? await testVercelRelay(proxyPool.proxyUrl)
-      : await testProxyUrl({ proxyUrl: proxyPool.proxyUrl });
+      ? await testVercelRelay(testProxyUrlValue)
+      : await testProxyUrl({ proxyUrl: testProxyUrlValue });
     const now = new Date().toISOString();
 
     await updateProxyPool(id, {

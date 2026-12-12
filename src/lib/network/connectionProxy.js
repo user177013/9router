@@ -112,9 +112,14 @@ export async function resolveConnectionProxyConfig(
         let effectiveProxyUrl = proxyUrl;
         if (proxyPool.type === "warp") {
           try {
-            const { ensureStarted, getActiveWarpUrl } = await import("@/lib/warp");
-            await ensureStarted();
-            effectiveProxyUrl = getActiveWarpUrl();
+            const { ensureStarted, getActiveWarpUrl, getStatus } = await import("@/lib/warp");
+            // ensureStarted() resolves false (never throws) when boot fails;
+            // only route via the active slot when a tunnel is actually live.
+            if (await ensureStarted()) {
+              effectiveProxyUrl = getActiveWarpUrl();
+            } else {
+              console.error(`[connectionProxy] WARP engine not running: ${getStatus()?.lastError || "tunnel not ready"}`);
+            }
           } catch (e) {
             console.error(`[connectionProxy] WARP engine start failed: ${e?.message || e}`);
           }

@@ -281,7 +281,7 @@ export default function ConsoleLogClient() {
                 </button>
               );
             })}
-            <span aria-hidden className="mx-1 h-4 w-px bg-border" />
+            <span aria-hidden className="h-4 w-px bg-border" />
             <button
               type="button"
               aria-pressed={showTokenRefresh}

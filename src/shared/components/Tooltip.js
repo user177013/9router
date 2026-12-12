@@ -46,7 +46,8 @@ export default function Tooltip({ text, children, position = "top", color, maxWi
       {children}
       {style && createPortal(
         <div
-          className={`pointer-events-none z-50 w-max rounded px-2 py-1 text-[11px] leading-snug text-white whitespace-normal ${color ? "" : "bg-gray-900"}`}
+          role="tooltip"
+          className={`pointer-events-none z-50 w-max rounded-[10px] border border-white/15 px-2.5 py-1.5 text-[11px] leading-snug text-white whitespace-normal backdrop-blur-xl shadow-[0_10px_30px_-10px_rgba(0,0,0,0.55)] lg-materialize ${color ? "" : "bg-neutral-900/85"}`}
           style={{ ...style, maxWidth: maxWidth ?? "14rem", ...(color ? { backgroundColor: color } : {}) }}
         >
           {text}

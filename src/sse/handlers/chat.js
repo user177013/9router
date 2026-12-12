@@ -30,7 +30,27 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
-import { maybeHopRetry } from "@/lib/warp";
+import { maybeHopRetry, activeWarpPortFor, acquireWarpPort, releaseWarpPort } from "@/lib/warp";
+
+/**
+ * Keep a retired WARP slot alive until this response's body fully settles,
+ * then release it so the blue-green engine can reap it. For streaming
+ * responses the body only "closes" when the stream drains (or the client
+ * disconnects), which is exactly when it's safe to tear down the old tunnel.
+ * A null port, or a body with no stream, releases immediately.
+ */
+function holdPortUntil(port, response) {
+  if (port == null) return response;
+  if (response?.body?.closed) {
+    response.body.closed.then(
+      () => releaseWarpPort(port),
+      () => releaseWarpPort(port)
+    );
+    return response;
+  }
+  releaseWarpPort(port);
+  return response;
+}
 
 async function loadRouteCaps(models, required, settings) {
   if (!required.size) return undefined;
@@ -335,6 +355,11 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     // Use shared chatCore
     const chatSettings = await getSettings();
     const providerThinking = (chatSettings.providerThinking || {})[provider] || null;
+    // WARP blue-green: pin this attempt to the live slot so a hop can't tear
+    // down the tunnel under it. Held until the stream settles on success;
+    // released immediately on any retry/fallback (the attempt is already done).
+    const warpPort = await activeWarpPortFor(credentials);
+    if (warpPort) acquireWarpPort(warpPort);
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },
       modelInfo: { provider, model },
@@ -382,11 +407,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       }
     });
 
-    if (result.success) return result.response;
+    if (result.success) return holdPortUntil(warpPort, result.response);
 
     // WARP hop: rotate the egress identity and retry the same connection
     // before locking the account / moving to the next one.
     if (await maybeHopRetry(credentials, result, warpHops)) {
+      releaseWarpPort(warpPort);
       warpHops += 1;
       continue;
     }
@@ -397,7 +423,7 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
     const claudeError = provider === "claude"
       ? classifyClaudeError(result.status, result.error, result.response?.headers)
       : null;
-    if (claudeError?.requestScoped) return result.response;
+    if (claudeError?.requestScoped) return holdPortUntil(warpPort, result.response);
 
     // Antigravity 409/429: refresh live quota to get exact resetAt before locking
     let quotaResetMs = null;
@@ -422,9 +448,10 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
       lastError = result.error;
       lastStatus = result.status;
       lastHeaders = upstreamResponseHeaders(result.response?.headers);
+      releaseWarpPort(warpPort);
       continue;
     }
 
-    return result.response;
+    return holdPortUntil(warpPort, result.response);
   }
 }

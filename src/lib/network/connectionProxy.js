@@ -103,14 +103,18 @@ export async function resolveConnectionProxyConfig(
 
       if (isValidPool) {
         /**
-         * WARP pool: the URL points at the local wireproxy child managed by
-         * src/lib/warp. Boot it lazily on first use; failure falls through to
-         * the standard branch (strictProxy decides whether that leaks direct).
+         * WARP pool: the URL is just a "this is the WARP pool" marker. Route
+         * through the *live* active slot instead (see src/lib/warp blue-green
+         * cutover) — after a hop the active port differs from the stored URL.
+         * Boot lazily on first use; failure falls through to the standard
+         * branch (strictProxy decides whether that leaks direct).
          */
+        let effectiveProxyUrl = proxyUrl;
         if (proxyPool.type === "warp") {
           try {
-            const { ensureStarted } = await import("@/lib/warp");
+            const { ensureStarted, getActiveWarpUrl } = await import("@/lib/warp");
             await ensureStarted();
+            effectiveProxyUrl = getActiveWarpUrl();
           } catch (e) {
             console.error(`[connectionProxy] WARP engine start failed: ${e?.message || e}`);
           }
@@ -138,16 +142,16 @@ export async function resolveConnectionProxyConfig(
         }
 
         /**
-         * Standard proxy pool
+         * Standard proxy pool (and WARP, which routes through its live slot)
          */
         return {
-          source: "pool",
+          source: proxyPool.type === "warp" ? "warp" : "pool",
 
           proxyPoolId,
           proxyPool,
 
           connectionProxyEnabled: true,
-          connectionProxyUrl: proxyUrl,
+          connectionProxyUrl: effectiveProxyUrl,
           connectionNoProxy: noProxy,
 
           strictProxy: proxyPool.strictProxy === true,

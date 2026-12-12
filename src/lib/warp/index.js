@@ -3,6 +3,13 @@
 // warp_keeper — same idea, but the outbound identity lives in a wireproxy
 // child process instead of the warp-cli system client, so it runs on any
 // Linux box (Crostini/VPS) and in dev on Windows without the WARP app.
+//
+// Blue-green cutover: two local proxy slots (ports PROXY_PORT and PROXY_PORT+1)
+// are used as a pair. A hop registers a fresh identity into the *inactive*
+// slot and only flips `activePort` to it once that slot is ready, so in-flight
+// streams keep riding the old slot until they drain. The old slot is reaped as
+// soon as its in-flight refcount reaches zero (with a hard backstop timer), so
+// a hop can never reset an actively-streaming connection.
 import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -10,25 +17,40 @@ import { getDataDir } from "../dataDir.js";
 
 // 40000 is WARP's own local-proxy default (warp-svc) — must not collide.
 const PROXY_PORT = Number(process.env.WARP_PROXY_PORT) > 0 ? Number(process.env.WARP_PROXY_PORT) : 42901;
+// The two slots of the blue-green pair. The identity being cut over to is always
+// the *other* slot, so the active tunnel is never killed mid-hop.
+const PORTS = [PROXY_PORT, PROXY_PORT + 1];
 const TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace";
 const READY_TIMEOUT_MS = 25 * 1000;
 const HOP_COOLDOWN_MS = 45 * 1000;
 const DEFAULT_MAX_HOPS = 3;
+// Hard backstop: even a stuck in-flight stream must not pin a retired slot
+// forever. Bounded by the undici keep-alive / stall timeouts in practice.
+const RETIRE_TIMEOUT_MS = 5 * 60 * 1000;
 
 const dir = path.join(getDataDir(), "warp");
 const binDir = path.join(dir, "bin");
 const ACCOUNT_TOML = path.join(dir, "wgcf-account.toml");
 const PROFILE_CONF = path.join(dir, "wgcf-profile.conf");
-const WIREPROXY_CONF = path.join(dir, "wireproxy.conf");
-const PROXY_URL = `http://127.0.0.1:${PROXY_PORT}`;
 
 // In-memory state, like connectionProxy's rotation state (resets on restart).
-const state = { child: null, startedAt: null, hops: 0, lastHopAt: 0, lastIp: null, lastError: null, starting: null };
+// The active slot is what new traffic follows; the other slot may be draining.
+const state = {
+  activePort: PORTS[0],
+  tunnels: new Map(),     // port -> { child, startedAt }
+  refs: new Map(),        // port -> in-flight request count
+  hops: 0,
+  lastHopAt: 0,
+  lastIp: null,
+  lastError: null,
+  starting: null,
+};
+const restartTimers = new Map(); // port -> timeout (auto-restart of active slot)
+const retireTimers = new Map();  // port -> timeout (drain backstop)
 
 // Delay before auto-restart after an unexpected child exit. Gives the OS
 // time to release the port so the new wireproxy can bind without EADDRINUSE.
 const RESTART_DELAY_MS = 3000;
-let restartTimer = null;
 
 function log(tag, msg) {
   console.log(`${new Date().toISOString().slice(11, 23)} [WARP] ${tag} | ${msg}`);
@@ -36,6 +58,16 @@ function log(tag, msg) {
 
 function binName(name) {
   return process.platform === "win32" ? `${name}.exe` : name;
+}
+
+function urlFor(port) {
+  return `http://127.0.0.1:${port}`;
+}
+
+// One conf per slot so each wireproxy binds its own port and can be killed
+// independently without disturbing the sibling slot.
+function confPathFor(port) {
+  return path.join(dir, `wireproxy-${port === PORTS[0] ? "A" : "B"}.conf`);
 }
 
 // Binary locations: env override first, then <DATA_DIR>/warp/bin (what
@@ -88,17 +120,17 @@ function run(bin, args, timeoutMs = 60 * 1000) {
     }, timeoutMs);
     child.stdout.on("data", (d) => { out += d; });
     child.stderr.on("data", (d) => { err += d; });
-    child.on("error", (e) => { clearTimeout(timer); resolve({ code: 1, stdout: out, stderr: String(e) }); });
+    child.on("error", (e) => { clearTimeout(timer); resolve({ code: 1, stdout: out, stderr: String(e.message || e) }); });
     child.on("close", (code) => { clearTimeout(timer); resolve({ code: code ?? 1, stdout: out, stderr: err }); });
   });
 }
 
 // Egress identity as seen by the internet: fetch the Cloudflare trace through
-// the wireproxy HTTP proxy. Returns null while the tunnel is not ready.
-async function warpTrace() {
+// the given slot's wireproxy HTTP proxy. Returns null while that slot is not ready.
+async function warpTrace(port) {
   try {
     const { ProxyAgent, request } = await import("undici");
-    const dispatcher = new ProxyAgent(PROXY_URL);
+    const dispatcher = new ProxyAgent(urlFor(port));
     const res = await request(TRACE_URL, { dispatcher, headersTimeout: 8000, bodyTimeout: 8000 });
     const text = await res.body.text();
     const kv = Object.fromEntries(text.split("\n").map((l) => l.split("=")).filter((p) => p.length === 2));
@@ -108,13 +140,13 @@ async function warpTrace() {
   }
 }
 
-async function waitReady(deadlineMs = READY_TIMEOUT_MS) {
+async function waitReady(port, deadlineMs = READY_TIMEOUT_MS) {
   const deadline = Date.now() + deadlineMs;
   while (Date.now() < deadline) {
-    // Our child exiting mid-wait (e.g. proxy port already bound by another
-    // process) must fail fast, not ride a foreign listener to a fake success.
-    if (!state.child) return null;
-    const trace = await warpTrace();
+    // Our child for this slot exiting mid-wait (e.g. port already bound by
+    // another process) must fail fast, not ride a foreign listener to fake success.
+    if (!state.tunnels.has(port)) return null;
+    const trace = await warpTrace(port);
     if (trace) return trace;
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -122,50 +154,56 @@ async function waitReady(deadlineMs = READY_TIMEOUT_MS) {
 }
 
 // wgcf needs one Address line per family; its profile already carries both.
-function writeWireproxyConf() {
-  fs.writeFileSync(
-    WIREPROXY_CONF,
-    `WGConfig = ${PROFILE_CONF}\n\n[http]\nBindAddress = 127.0.0.1:${PROXY_PORT}\n`
-  );
+function writeWireproxyConf(port) {
+  fs.writeFileSync(confPathFor(port), `WGConfig = ${PROFILE_CONF}\n\n[http]\nBindAddress = 127.0.0.1:${port}\n`);
 }
 
-function spawnChild(wireproxy) {
-  const child = spawn(wireproxy, ["-c", WIREPROXY_CONF, "-s"], { cwd: dir, windowsHide: true, stdio: "ignore" });
+function spawnChild(port, wireproxy) {
+  const child = spawn(wireproxy, ["-c", confPathFor(port), "-s"], { cwd: dir, windowsHide: true, stdio: "ignore" });
   child.on("exit", (code, signal) => {
-    if (state.child === child) {
-      state.child = null;
-      state.startedAt = null;
-      log("EXIT", `wireproxy exited (code=${code ?? "?"} signal=${signal ?? "-"}) — auto-restart in ${RESTART_DELAY_MS / 1000}s`);
-      scheduleRestart();
-    }
+    const t = state.tunnels.get(port);
+    if (!t || t.child !== child) return;
+    state.tunnels.delete(port);
+    log("EXIT", `wireproxy[${port}] exited (code=${code ?? "?"} signal=${signal ?? "-"})`);
+    // Only the active slot auto-restarts; a draining/retired slot is expected to
+    // die (we kill it deliberately) and must not resurrect itself.
+    if (port === state.activePort) scheduleRestart(port);
   });
-  state.child = child;
-  state.startedAt = new Date().toISOString();
+  state.tunnels.set(port, { child, startedAt: new Date().toISOString() });
   return child;
 }
 
-// Reschedule a fresh wireproxy spawn after an unexpected child exit.
-// Single-flight: if a restart is already pending or in progress, don't stack.
-function scheduleRestart() {
-  if (restartTimer || state.starting || state.child) return;
-  restartTimer = setTimeout(async () => {
-    restartTimer = null;
-    if (state.child || state.starting) return; // another path got there first
-    try {
-      await start();
-    } catch (e) {
-      log("RESTART", `auto-restart failed: ${String(e.message || e)}`);
-    }
-  }, RESTART_DELAY_MS);
-  if (restartTimer.unref) restartTimer.unref();
+function stopChild(port) {
+  const t = state.tunnels.get(port);
+  if (!t) return;
+  state.tunnels.delete(port);
+  try { t.child.kill(); } catch { }
 }
 
-// A crashed/restarted 9router leaves its wireproxy orphaned and still bound
-// to our port, which would make every later start silently serve the OLD
-// identity. Kill only processes whose command line carries OUR config path,
-// so any foreign wireproxy instance survives.
-async function killStaleWireproxy() {
+// Reschedule a fresh wireproxy spawn after an unexpected active-slot exit.
+// Single-flight per slot: if a restart is already pending or in progress, don't stack.
+function scheduleRestart(port) {
+  if (restartTimers.has(port) || state.starting || state.tunnels.has(port)) return;
+  const timer = setTimeout(async () => {
+    restartTimers.delete(port);
+    if (port !== state.activePort || state.starting || state.tunnels.has(port)) return;
+    try {
+      await start(port);
+    } catch (e) {
+      log("RESTART", `auto-restart [${port}] failed: ${String(e.message || e)}`);
+    }
+  }, RESTART_DELAY_MS);
+  restartTimers.set(port, timer);
+  if (timer.unref) timer.unref();
+}
+
+// A crashed/restarted 9router leaves a wireproxy orphaned and still bound to a
+// slot's port, which would make every later start silently serve the OLD
+// identity. Kill only processes whose command line carries THIS slot's conf,
+// so any sibling slot (and any foreign wireproxy) survives.
+async function killStaleWireproxy(port) {
   if (/['";`$]/.test(dir)) return; // odd data dir → skip rather than inject
+  const conf = confPathFor(port);
   try {
     const { execFile } = await import("node:child_process");
     if (process.platform === "win32") {
@@ -176,7 +214,7 @@ async function killStaleWireproxy() {
             "-NoProfile",
             "-Command",
             `Get-CimInstance Win32_Process -Filter "Name='wireproxy.exe'" | ` +
-              `Where-Object { $_.CommandLine -like '*${dir}*' } | ` +
+              `Where-Object { $_.CommandLine -like '*${conf}*' } | ` +
               `ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
           ],
           { windowsHide: true },
@@ -185,25 +223,17 @@ async function killStaleWireproxy() {
       });
     } else {
       await new Promise((resolve) => {
-        execFile("pkill", ["-f", `${dir}/wireproxy.conf`], () => resolve());
+        execFile("pkill", ["-f", conf], () => resolve());
       });
     }
   } catch { }
 }
 
-function stopChild() {
-  const child = state.child;
-  state.child = null;
-  state.startedAt = null;
-  if (restartTimer) { clearTimeout(restartTimer); restartTimer = null; }
-  if (!child) return;
-  try { child.kill(); } catch { }
-}
-
 async function registerNewAccount() {
   // wgcf refuses to overwrite an existing account file; back it up so a
   // failed registration can restore the working /64 instead of leaving us
-  // with no account at all.
+  // with no account at all. (The running old tunnel keeps its identity in
+  // memory, so overwriting the on-disk account here is safe for cutover.)
   const backup = `${ACCOUNT_TOML}.bak`;
   const hadAccount = fs.existsSync(ACCOUNT_TOML);
   if (hadAccount) fs.copyFileSync(ACCOUNT_TOML, backup);
@@ -229,9 +259,25 @@ async function generateProfile() {
   return { ok: true };
 }
 
-async function start() {
+// Bring a tunnel up on a slot using whatever identity is currently on disk.
+// (No registration here — the caller decides whether to rotate the identity first.)
+async function bootTunnel(port) {
   const { wireproxy } = await ensureRuntime();
+  writeWireproxyConf(port);
+  await killStaleWireproxy(port);
+  spawnChild(port, wireproxy);
+  const trace = await waitReady(port);
+  if (!trace) {
+    stopChild(port);
+    throw new Error(`wireproxy tunnel not ready within ${READY_TIMEOUT_MS / 1000}s (port ${port} in use? network blocked?)`);
+  }
+  state.lastIp = trace.ip;
+  state.lastError = null;
+  log("START", `tunnel up via ${urlFor(port)} | egress ${trace.ip}`);
+  return trace;
+}
 
+async function start(port) {
   if (!fs.existsSync(ACCOUNT_TOML)) {
     const reg = await registerNewAccount();
     if (!reg.ok) throw new Error(`WARP registration failed: ${reg.error}`);
@@ -240,26 +286,14 @@ async function start() {
     const gen = await generateProfile();
     if (!gen.ok) throw new Error(`WARP profile generation failed: ${gen.error}`);
   }
-
-  writeWireproxyConf();
-  await killStaleWireproxy();
-  spawnChild(wireproxy);
-  const trace = await waitReady();
-  if (!trace) {
-    stopChild();
-    throw new Error(`wireproxy tunnel not ready within ${READY_TIMEOUT_MS / 1000}s (port ${PROXY_PORT} in use? network blocked?)`);
-  }
-  state.lastIp = trace.ip;
-  state.lastError = null;
-  log("START", `tunnel up via ${PROXY_URL} | egress ${trace.ip}`);
-  return trace;
+  return await bootTunnel(port);
 }
 
-// Single-flight so concurrent pool resolutions don't spawn two wireproxies.
+// Single-flight so concurrent pool resolutions don't spawn two active tunnels.
 export async function ensureStarted() {
-  if (state.child) return true;
+  if (state.tunnels.has(state.activePort)) return true;
   if (state.starting) return await state.starting;
-  state.starting = start()
+  state.starting = start(state.activePort)
     .then(() => true)
     .catch((e) => {
       state.lastError = String(e.message || e);
@@ -284,18 +318,27 @@ export function sameBlock(a, b) {
 }
 
 /**
- * Rotate the outbound identity: kill wireproxy, register a fresh WARP
- * account (→ fresh IPv6 /64), regenerate the profile, restart the tunnel.
+ * Rotate the outbound identity WITHOUT tearing down the active tunnel.
+ * Registers a fresh WARP account (→ fresh IPv6 /64) into the *inactive* slot,
+ * brings it up, and — only once ready — flips `activePort` to it so new traffic
+ * follows the fresh identity while in-flight requests keep draining the old one.
  * Cloudflare sometimes hands back the same block (openhop's keeper has the
- * same quirk), so retry the registration a couple of times. Returns
- * { ok, ip?, samePrefix?, error? }.
+ * same quirk), so retry the registration a couple of times. If no fresh block
+ * is obtained, the old slot simply stays active (it was never stopped).
+ * Returns { ok, ip?, samePrefix?, error? }.
  */
 export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) {
   if (!force && Date.now() - state.lastHopAt < cooldownMs) {
     return { ok: false, error: `cooldown (${Math.ceil((cooldownMs - (Date.now() - state.lastHopAt)) / 1000)}s)` };
   }
   state.lastHopAt = Date.now();
-  stopChild();
+
+  const oldPort = state.activePort;
+  const newPort = PORTS[1 - PORTS.indexOf(oldPort)];
+  // Free the target slot in case a sibling is still draining on it; otherwise
+  // the bind below would hit EADDRINUSE. This is the one (rare) case where a
+  // back-to-back hop within the drain window can cut an old in-flight stream.
+  stopChild(newPort);
 
   const oldIp = state.lastIp;
   let last = { ok: false, error: "no attempt" };
@@ -315,14 +358,12 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
       break;
     }
 
-    const { wireproxy } = await ensureRuntime();
-    writeWireproxyConf();
-    await killStaleWireproxy();
-    spawnChild(wireproxy);
-    const trace = await waitReady();
-    if (!trace) {
-      last = { ok: false, error: "tunnel not ready after hop" };
-      log("HOP", "tunnel not ready after hop");
+    let trace;
+    try {
+      trace = await bootTunnel(newPort);
+    } catch (e) {
+      last = { ok: false, error: String(e.message || e) };
+      log("HOP", `tunnel not ready after hop: ${last.error}`);
       break;
     }
 
@@ -338,25 +379,101 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
     log("HOP", `attempt ${attempt}/3 got the same block (${trace.ip}) — re-registering`);
   }
 
-  if (!last.ok || last.samePrefix) {
-    // Best effort: bring a working (old) identity back up instead of leaving
-    // the pool pointed at a dead proxy.
-    try { await start(); } catch { }
+  if (last.ok && !last.samePrefix) {
+    // Cutover: the fresh identity now serves new traffic; the old slot drains.
+    state.activePort = newPort;
+    scheduleRetire(oldPort);
+    log("HOP", `cutover active ${urlFor(oldPort)} → ${urlFor(newPort)} (old drains on in-flight)`);
+  } else {
+    // No usable fresh identity (failed, or same block every time). The old slot
+    // was never stopped, so it simply stays active. Discard the throwaway one.
+    stopChild(newPort);
+    state.lastError = !last.ok ? last.error : "same egress block — kept prior identity";
+    log("HOP", `cutover skipped (${state.lastError}); keeping active ${urlFor(oldPort)}`);
   }
   return last;
 }
 
+// Reap a retired slot once it stops serving in-flight traffic (refcount 0),
+// with a hard backstop so a stuck stream can't pin it indefinitely.
+function scheduleRetire(port) {
+  if (retireTimers.has(port)) return;
+  const timer = setTimeout(() => {
+    retireTimers.delete(port);
+    if (port !== state.activePort) reapTunnel(port);
+  }, RETIRE_TIMEOUT_MS);
+  if (timer.unref) timer.unref();
+  retireTimers.set(port, timer);
+}
+
+function reapTunnel(port) {
+  if (port === state.activePort || !state.tunnels.has(port)) return;
+  const t = retireTimers.get(port);
+  if (t) { clearTimeout(t); retireTimers.delete(port); }
+  stopChild(port);
+  state.refs.delete(port);
+  log("REAP", `tunnel[${port}] drained, reaped`);
+}
+
+// Refcount of in-flight requests riding a slot. A slot is only killed once its
+// count drains to zero — this is what keeps a hop from resetting open streams.
+export function acquireWarpPort(port) {
+  if (port == null) return;
+  state.refs.set(port, (state.refs.get(port) || 0) + 1);
+}
+
+export function releaseWarpPort(port) {
+  if (port == null) return;
+  const n = Math.max(0, (state.refs.get(port) || 0) - 1);
+  state.refs.set(port, n);
+  if (n === 0) reapTunnel(port);
+}
+
+// Active-slot URL/port: what *new* traffic should follow after a cutover.
+// Consumers (connectionProxy, etc.) read these instead of the DB-stored URL,
+// which is just a "this is the WARP pool" marker.
+export function getActiveWarpPort() {
+  return state.activePort;
+}
+
+export function getActiveWarpUrl() {
+  return urlFor(state.activePort);
+}
+
+// Returns the active WARP slot this credential should ride, or null when it is
+// not bound to an active warp pool. Pairs with acquireWarpPort/releaseWarpPort.
+export async function activeWarpPortFor(credentials) {
+  const poolId = credentials?.providerSpecificData?.connectionProxyPoolId;
+  if (!poolId) return null;
+  const { getProxyPoolById } = await import("@/models");
+  const pool = await getProxyPoolById(poolId).catch(() => null);
+  if (!pool || pool.type !== "warp" || pool.isActive === false) return null;
+  return state.activePort;
+}
+
 export async function stop() {
-  stopChild();
+  for (const port of PORTS) stopChild(port);
+  for (const t of restartTimers.values()) clearTimeout(t);
+  for (const t of retireTimers.values()) clearTimeout(t);
+  restartTimers.clear();
+  retireTimers.clear();
+  state.tunnels.clear();
+  state.refs.clear();
   log("STOP", "wireproxy stopped");
 }
 
 export function getStatus() {
+  const active = state.tunnels.get(state.activePort);
   return {
-    running: !!state.child,
-    pid: state.child?.pid || null,
-    startedAt: state.startedAt,
-    proxyUrl: PROXY_URL,
+    running: !!active,
+    pid: active?.child?.pid || null,
+    startedAt: active?.startedAt || null,
+    activePort: state.activePort,
+    activeProxyUrl: urlFor(state.activePort),
+    // Backward-compatible field: the live URL consumers actually route through.
+    proxyUrl: urlFor(state.activePort),
+    drainingPorts: [...state.tunnels.keys()].filter((p) => p !== state.activePort),
+    inflight: Object.fromEntries([...state.refs.entries()].filter(([, n]) => n > 0)),
     hops: state.hops,
     lastHopAt: state.lastHopAt ? new Date(state.lastHopAt).toISOString() : null,
     lastIp: state.lastIp,

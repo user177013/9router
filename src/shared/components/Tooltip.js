@@ -3,6 +3,8 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 
+const SHOW_DELAY_MS = 500;
+
 export default function Tooltip({ text, children, position = "top", color, maxWidth }) {
   const anchorRef = useRef(null);
   const timerRef = useRef(null);

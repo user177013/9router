@@ -1,6 +1,7 @@
 # Unreleased
  
 ## Features
+- **Combos**: sort combos by name and resolve model capabilities asynchronously from the server-side catalog.
 - **Models**: use live provider catalogs to resolve model capabilities, thinking levels, and token limits for compatible routes and model listings.
 - **OpenCode**: keep the free-lane User-Agent current by polling the live CLI version.
 - **WARP**: rotate tunnel identity with blue-green cutover and drain in-flight requests before retiring the old slot.
@@ -21,6 +22,7 @@
 - **Usage**: `/api/usage/request-details` returns full request/response payloads by default for live debugging. Set `REDACT_REQUEST_PAYLOADS=true` to restore the v0.5.59 redaction (payload fields replaced with `{ redacted: true }`).
  
 ## Fixes
+- **OpenCode**: mint a synthetic free-lane environment identity per downstream client and rotate it alongside the session when quota rejection requires a fresh identity.
 - **WARP**: test pools against the active tunnel slot and persist transport diagnostics.
 - **OpenCode**: match current tool-definition gates, conceal the blocked dispatch trio, and show retry-after reset times and deleted models clearly.
 - **Models**: honor live capabilities when selecting compatible routes.

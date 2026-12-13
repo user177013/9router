@@ -48,6 +48,8 @@ const state = {
   lastIp: null,
   lastError: null,
   starting: null,
+  healing: null,          // in-flight heal restart promise (resolves bool) or null
+  lastHealAt: 0,
 };
 const restartTimers = new Map(); // port -> timeout (auto-restart of active slot)
 const retireTimers = new Map();  // port -> timeout (drain backstop)
@@ -55,6 +57,10 @@ const retireTimers = new Map();  // port -> timeout (drain backstop)
 // Delay before auto-restart after an unexpected child exit. Gives the OS
 // time to release the port so the new wireproxy can bind without EADDRINUSE.
 const RESTART_DELAY_MS = 3000;
+// Minimum gap between heal attempts. A restart that passes readiness yet
+// still transport-fails (broken upstream path, not the tunnel) must not
+// churn wireproxy on every request.
+const HEAL_COOLDOWN_MS = 30 * 1000;
 
 function log(tag, msg) {
   console.log(`${new Date().toISOString().slice(11, 23)} [WARP] ${tag} | ${msg}`);
@@ -339,6 +345,9 @@ async function start(port) {
 
 // Single-flight so concurrent pool resolutions don't spawn two active tunnels.
 export async function ensureStarted() {
+  // A heal restart owns the slot right now: wait for its readiness verdict
+  // instead of routing to the child it just killed (or racing a second boot).
+  if (state.healing && (await state.healing) && state.tunnels.has(state.activePort)) return true;
   if (state.tunnels.has(state.activePort)) return true;
   if (state.starting) return await state.starting;
   state.starting = start(state.activePort)
@@ -350,6 +359,50 @@ export async function ensureStarted() {
     })
     .finally(() => { state.starting = null; });
   return await state.starting;
+}
+
+/**
+ * Restart the active slot in place after a request observed a transport
+ * failure through it.
+ *
+ * Preconditions: `port` is the slot the failed request rode. Postconditions:
+ * the returned promise resolves true only when a restarted tunnel passed
+ * its readiness probe; false when no restart was attempted or it failed.
+ * Never rejects. Side effects: kills and respawns the active slot's
+ * wireproxy child; concurrent callers share the single in-flight attempt.
+ *
+ * Why same-slot restart instead of a hop: the failing tunnel's sockets are
+ * already broken, so preserving them (the hop's blue-green guarantee) buys
+ * nothing, and restarting in place keeps the registered identity/egress
+ * instead of burning a new account per failure. A hop remains the tool for
+ * limit errors, where the tunnel itself is healthy.
+ * Why no-op when the child is absent: a missing child is a boot problem,
+ * already owned by ensureStarted()/scheduleRestart — restarting here would
+ * just race them.
+ */
+export function healWarpAfterTransportFailure(port) {
+  if (port == null || port !== state.activePort) return Promise.resolve(false);
+  if (state.healing) return state.healing;
+  if (state.starting || !state.tunnels.has(port)) return Promise.resolve(false);
+  if (Date.now() - state.lastHealAt < HEAL_COOLDOWN_MS) return Promise.resolve(false);
+  state.lastHealAt = Date.now();
+  // Remove/kill synchronously, before any await: a concurrent ensureStarted()
+  // must never observe the stale child and route to it mid-restart.
+  stopChild(port);
+  state.healing = (async () => {
+    try {
+      await start(port);
+      log("HEAL", `tunnel[${port}] restarted after transport failure | egress ${state.lastIp}`);
+      return true;
+    } catch (e) {
+      state.lastError = String(e.message || e);
+      logWarpDiagnostic("HEAL_RESTART", `heal restart [${port}] failed: ${state.lastError}`, { port, code: e.code });
+      return false;
+    } finally {
+      state.healing = null;
+    }
+  })();
+  return state.healing;
 }
 
 // Compare network blocks the way openhop does: IPv6 /64, IPv4 /24.
@@ -524,6 +577,8 @@ export function getStatus() {
     inflight: Object.fromEntries([...state.refs.entries()].filter(([, n]) => n > 0)),
     hops: state.hops,
     lastHopAt: state.lastHopAt ? new Date(state.lastHopAt).toISOString() : null,
+    healing: !!state.healing,
+    lastHealAt: state.lastHealAt ? new Date(state.lastHealAt).toISOString() : null,
     lastIp: state.lastIp,
     lastError: state.lastError,
     dataDir: dir,

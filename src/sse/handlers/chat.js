@@ -30,7 +30,7 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
-import { maybeHopRetry, activeWarpPortFor, acquireWarpPort, releaseWarpPort, isWarpTransportError, logWarpDiagnostic } from "@/lib/warp";
+import { maybeHopRetry, activeWarpPortFor, acquireWarpPort, releaseWarpPort, isWarpTransportError, logWarpDiagnostic, healWarpAfterTransportFailure } from "@/lib/warp";
 
 /**
  * Keep a retired WARP slot alive until this response's body fully settles,
@@ -423,6 +423,12 @@ async function handleSingleModelChat(body, modelStr, clientRawRequest = null, re
         upstreamModel: model,
         upstreamStatus: result.status,
       });
+      // Heal on observed failure: restart the presumed-broken active slot
+      // instead of only logging. Fire-and-forget — the promise never rejects,
+      // and the next request's ensureStarted() awaits the in-flight heal, so
+      // this request fails over immediately while later traffic waits for
+      // the restarted tunnel's readiness verdict.
+      void healWarpAfterTransportFailure(warpPort);
     }
 
     // WARP hop: rotate the egress identity and retry the same connection

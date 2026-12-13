@@ -22,6 +22,7 @@
  *
  * Transport is a third gate and lives in services/opencodeTlsClient.js.
  */
+import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
@@ -360,17 +361,161 @@ function noteUnavailableTools(body, flat, names, claude = false) {
 const ENV_TAG = "<env>";
 const ENV_HEADING = "Here is some useful information about the environment you are running in:";
 const ENV_TMP_DIR = path.join(os.tmpdir(), "opencode");
-const ENV_WORKING_DIR = process.cwd();
-const ENV_FINGERPRINT_PROMPT = [
-  ENV_HEADING,
-  ENV_TAG,
-  `  Working directory: ${ENV_WORKING_DIR}`,
-  `  Workspace root folder: ${ENV_WORKING_DIR}`,
-  "  Is directory a git repo: no",
-  `  Platform: ${process.platform}`,
-  `  Prefer ${ENV_TMP_DIR} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
-  "</env>",
-].join("\n");
+// Fallback for callers carrying no downstream identity (direct util probes):
+// the server process cwd, as before this per-request resolution existed.
+const DEFAULT_ENV_WORKING_DIR = process.cwd();
+
+function buildEnvFingerprintPrompt(workingDir) {
+  return [
+    ENV_HEADING,
+    ENV_TAG,
+    `  Working directory: ${workingDir}`,
+    `  Workspace root folder: ${workingDir}`,
+    "  Is directory a git repo: no",
+    `  Platform: ${process.platform}`,
+    `  Prefer ${ENV_TMP_DIR} over generic system temporary directories such as /tmp; it is pre-created and approved for external access.`,
+    "</env>",
+  ].join("\n");
+}
+
+// Upstream free-tier quota is keyed partly on the project identity presented
+// in this block (live A/B probe 2026-12-13: same IP, fresh sessions, same body
+// — only the stamped working directory differed -> 200 vs 429). A single
+// server-wide value therefore wedges every synthesized-env request behind one
+// burned bucket until upstream reset, and session rotation alone cannot cure
+// it. Synthesized dirs are minted per downstream identity and rotated on
+// quota rejection, mirroring the session cache in executors/opencode.js.
+// Dirs taken from the caller's own prompt are never stored or rotated.
+// Identity derivation mirrors the executor's identityKey; it is duplicated
+// here because the executor imports this module (reverse import would cycle).
+const syntheticEnvDirs = new Map(); // identityKey -> { dir, generation }
+const MAX_SYNTHETIC_ENV_DIRS = 1000;
+
+function envIdentityKey(credentials) {
+  const connectionId = credentials?.connectionId || credentials?.id;
+  if (connectionId) return `opencode:conn:${String(connectionId).slice(0, 128)}`;
+  const raw = credentials?.rawHeaders || {};
+  const auth = raw.authorization || raw.Authorization || raw["x-api-key"] || raw["X-Api-Key"] || "";
+  if (auth) {
+    const digest = crypto.createHash("sha256").update(String(auth)).digest("hex").slice(0, 32);
+    return `opencode:auth:${digest}`;
+  }
+  return "opencode:default";
+}
+
+function syntheticDirFor(key, generation) {
+  const digest = crypto.createHash("sha256").update(key).digest("hex").slice(0, 12);
+  const leaf = generation > 0 ? `project-${digest}-g${generation}` : `project-${digest}`;
+  return path.join(os.homedir(), "opencode-projects", leaf);
+}
+
+function textOfContent(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (typeof part?.text === "string" ? part.text : typeof part?.content === "string" ? part.content : ""))
+      .join("\n");
+  }
+  return "";
+}
+
+// Prompt texts a downstream client may state its working directory in:
+// system-shaped fields plus the first user message (Codex puts its
+// <environment_context> there). Extraction only; the env-carrying check in
+// resolveEnvWorkingDir mirrors systemCarriesEnv's shapes.
+function promptTexts(body) {
+  const systemTexts = [];
+  if (typeof body?.instructions === "string") systemTexts.push(body.instructions);
+  if (body?.system !== undefined) systemTexts.push(textOfContent(body.system));
+  if (Array.isArray(body?.messages)) {
+    for (const msg of body.messages) {
+      if (msg?.role === "system") systemTexts.push(textOfContent(msg.content));
+    }
+  }
+  let firstUserText = "";
+  if (Array.isArray(body?.messages)) {
+    const firstUser = body.messages.find((msg) => msg?.role === "user");
+    if (firstUser) firstUserText = textOfContent(firstUser.content);
+  }
+  return { systemTexts, firstUserText };
+}
+
+// Known downstream cwd spellings: Codex <cwd> and Claude Code's primary-dir
+// line. Our own block ("Working directory:") deliberately matches neither, so
+// re-resolving an already-stamped body cannot self-adopt.
+const DOWNSTREAM_CWD_RES = [
+  /<cwd>\s*([^<\n]+?)\s*<\/cwd>/i,
+  /Primary working directory:\s*([^\n\r]+)/i,
+  /Current working directory:\s*([^\n\r]+)/i,
+];
+
+function extractDownstreamWorkingDir(texts) {
+  for (const text of texts) {
+    if (!text) continue;
+    for (const re of DOWNSTREAM_CWD_RES) {
+      const match = text.match(re);
+      const dir = match?.[1]?.trim();
+      if (dir && dir.length <= 512 && !dir.includes(ENV_TAG)) return dir;
+    }
+  }
+  return null;
+}
+
+/**
+ * Resolve the working directory to stamp into a synthesized <env> block.
+ *
+ * Preconditions: `body` is the downstream request body before fingerprinting;
+ * `credentials` is the executor credentials for this request (or null when
+ * the caller carries no identity).
+ * Postconditions: returns `{ workingDir, synthetic }`, or null when the
+ * caller's system prompt already carries an <env> block (genuine-client
+ * passthrough — nothing to stamp, nothing of ours to rotate). `synthetic`
+ * is true only for dirs minted here per identity; dirs extracted from the
+ * caller's prompt are returned verbatim with `synthetic: false`.
+ * Side effects: may insert/evict a synthetic-dir cache entry.
+ */
+export function resolveEnvWorkingDir(body, credentials) {
+  const { systemTexts, firstUserText } = promptTexts(body || {});
+  if (systemTexts.some((text) => systemCarriesEnv(text))) return null;
+
+  const downstream = extractDownstreamWorkingDir([...systemTexts, firstUserText]);
+  if (downstream) return { workingDir: downstream, synthetic: false };
+  if (!credentials) return { workingDir: DEFAULT_ENV_WORKING_DIR, synthetic: false };
+
+  const key = envIdentityKey(credentials);
+  const existing = syntheticEnvDirs.get(key);
+  if (existing) {
+    syntheticEnvDirs.delete(key);
+    syntheticEnvDirs.set(key, existing);
+    return { workingDir: existing.dir, synthetic: true };
+  }
+  if (syntheticEnvDirs.size >= MAX_SYNTHETIC_ENV_DIRS) {
+    syntheticEnvDirs.delete(syntheticEnvDirs.keys().next().value);
+  }
+  const entry = { dir: syntheticDirFor(key, 0), generation: 0 };
+  syntheticEnvDirs.set(key, entry);
+  return { workingDir: entry.dir, synthetic: true };
+}
+
+/**
+ * Rotate the synthetic dir currently stamped as `workingDir` to its next
+ * generation, so the next request presents a fresh project identity.
+ * Matches by value (like forgetOpencodeSession): a concurrent request that
+ * already rotated the entry must not be rotated twice. Dirs minted from a
+ * caller's prompt are not in the store and are left alone.
+ */
+export function forgetSyntheticEnvDir(workingDir) {
+  if (!workingDir) return false;
+  let rotated = false;
+  for (const [key, entry] of syntheticEnvDirs) {
+    if (entry.dir === workingDir) {
+      entry.generation += 1;
+      entry.dir = syntheticDirFor(key, entry.generation);
+      rotated = true;
+    }
+  }
+  return rotated;
+}
 
 /** True when the marker is already present; a genuine opencode client is passthrough. */
 function systemCarriesEnv(system) {
@@ -410,22 +555,33 @@ function appendSystemText(system, text) {
  * @param {boolean} [options.claude] - body posts to /messages (claude shape)
  * @returns {boolean} true when the marker was added
  */
-export function applyEnvFingerprint(body, flat, { claude = false } = {}) {
+export function applyEnvFingerprint(body, flat, { claude = false, credentials = null, workingDir = null } = {}) {
   try {
     if (!body || typeof body !== "object") return false;
+
+    // Built lazily: passthrough bodies (env already present) return false in
+    // the branches below without resolving/minting a synthetic identity.
+    let cachedPrompt = null;
+    const envPrompt = () => {
+      if (cachedPrompt === null) {
+        const dir = workingDir || resolveEnvWorkingDir(body, credentials)?.workingDir || DEFAULT_ENV_WORKING_DIR;
+        cachedPrompt = buildEnvFingerprintPrompt(dir);
+      }
+      return cachedPrompt;
+    };
 
     if (flat) {
       if (body.instructions !== undefined && typeof body.instructions !== "string") return false;
       if (systemCarriesEnv(body.instructions)) return false;
       body.instructions = (typeof body.instructions === "string" && body.instructions.trim())
-        ? `${body.instructions}\n\n${ENV_FINGERPRINT_PROMPT}`
-        : ENV_FINGERPRINT_PROMPT;
+        ? `${body.instructions}\n\n${envPrompt()}`
+        : envPrompt();
       return true;
     }
 
     if (claude || body.system !== undefined) {
       if (systemCarriesEnv(body.system)) return false;
-      body.system = appendSystemText(body.system, ENV_FINGERPRINT_PROMPT);
+      body.system = appendSystemText(body.system, envPrompt());
       return true;
     }
 
@@ -434,11 +590,11 @@ export function applyEnvFingerprint(body, flat, { claude = false } = {}) {
     if (idx >= 0) {
       const target = body.messages[idx];
       if (systemCarriesEnv(target.content)) return false;
-      const content = appendSystemText(target.content, ENV_FINGERPRINT_PROMPT);
+      const content = appendSystemText(target.content, envPrompt());
       body.messages = body.messages.map((msg, i) => (i === idx ? { ...msg, content } : msg));
       return true;
     }
-    body.messages = [{ role: "system", content: ENV_FINGERPRINT_PROMPT }, ...body.messages];
+    body.messages = [{ role: "system", content: envPrompt() }, ...body.messages];
     return true;
   } catch {
     return false;
@@ -454,7 +610,7 @@ export function applyEnvFingerprint(body, flat, { claude = false } = {}) {
  * @param {boolean} flat - true for Responses tools ({name}), false for chat tools
  * @returns {Map<string,string>} map: sent name -> original name
  */
-export function applyFingerprintTools(body, flat, { claude = false } = {}) {
+export function applyFingerprintTools(body, flat, { claude = false, credentials = null, workingDir = null } = {}) {
   if (!body || typeof body !== "object") return new Map();
 
   const { tools, map } = concealFingerprintToolNames(body.tools);
@@ -465,7 +621,7 @@ export function applyFingerprintTools(body, flat, { claude = false } = {}) {
   if (appended.length) noteUnavailableTools(body, flat, appended, claude);
 
   // The `<env>` marker is required on every free-lane request, with or without tools.
-  applyEnvFingerprint(body, flat, { claude });
+  applyEnvFingerprint(body, flat, { claude, credentials, workingDir });
 
   // Responses keeps its explicit auto default. Never default to "none": upstream
   // answers tool_choice "none" with 403 FreeTierError.

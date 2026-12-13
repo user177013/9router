@@ -6,7 +6,7 @@ import { getThinkingLevels } from "../providers/thinkingLevels.js";
 import { injectReasoningContent } from "../utils/reasoningContentInjector.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { isMuseSparkModel } from "../providers/models/helpers.js";
-import { applyFingerprintTools } from "../utils/opencodeFingerprint.js";
+import { applyFingerprintTools, resolveEnvWorkingDir, forgetSyntheticEnvDir } from "../utils/opencodeFingerprint.js";
 import { opencodeTlsFetch } from "../services/opencodeTlsClient.js";
 import { buildOpencodeUa, ensureOpencodeCliVersion } from "../utils/opencodeCliVersion.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
@@ -22,6 +22,11 @@ const MAX_SESSION_LENGTH = 256;
 const MAX_TOOL_NAME_LEN = 128;
 const SESSION_HEADER = "x-opencode-session";
 const SESSION_FIELD = "_opencodeSession";
+// Resolved <env> working directory for this request (see resolveEnvWorkingDir
+// in utils/opencodeFingerprint.js). Stamped on prepared credentials so the
+// transform and the rejection path agree on the exact dir that was sent.
+const ENV_DIR_FIELD = "_opencodeEnvDir";
+const ENV_SYNTHETIC_FIELD = "_opencodeEnvSynthetic";
 export const OPENCODE_SESSION_RE = /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/;
 const BASE62_CHARS = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
@@ -409,10 +414,14 @@ export class OpenCodeExecutor extends BaseExecutor {
   prepareRequestCredentials({ body, credentials, providerSessionId, clientTool } = {}) {
     const sourceCredentials = credentials || {};
     const session = resolveOpencodeSession(body, sourceCredentials, providerSessionId, clientTool);
+    // Resolve against the pre-transform body: still carries the downstream
+    // client's own cwd/engine markers, which the transform would overwrite.
+    const envDir = resolveEnvWorkingDir(body, sourceCredentials);
 
     return {
       ...sourceCredentials,
       [SESSION_FIELD]: session,
+      ...(envDir ? { [ENV_DIR_FIELD]: envDir.workingDir, [ENV_SYNTHETIC_FIELD]: envDir.synthetic } : {}),
     };
   }
 
@@ -448,10 +457,10 @@ export class OpenCodeExecutor extends BaseExecutor {
       // Free-tier fingerprint tools are required even when an agent client
       // already supplied tools. ZCode/Claude Code requests normally have
       // non-empty tool arrays; skipping cloaking here triggers 403 FreeTierError.
-      applyFingerprintTools(body, true);
+      applyFingerprintTools(body, true, { credentials, workingDir: credentials?.[ENV_DIR_FIELD] || null });
     } else if (body && typeof body === "object") {
       dropAdaptiveReasoningEffort(body);
-      applyFingerprintTools(body, false, { claude: isMessagesModel(model || body?.model) });
+      applyFingerprintTools(body, false, { claude: isMessagesModel(model || body?.model), credentials, workingDir: credentials?.[ENV_DIR_FIELD] || null });
     }
     return injectReasoningContent({ provider: this.provider, model, body });
   }
@@ -500,6 +509,14 @@ export class OpenCodeExecutor extends BaseExecutor {
         // drops ids we minted, so the next request starts on a fresh one.
         if (forgetOpencodeSession(credentials[SESSION_FIELD])) {
           args.log?.debug?.("SESSION", `OpenCode ${result.response.status}: dropped cached session, next request re-mints`);
+        }
+        // The <env> project identity is a second upstream quota key (live
+        // A/B probe 2026-12-13): rotate a synthesized dir the same way, or
+        // the next request re-presents the burned identity with a fresh
+        // session and fails identically. Client-extracted dirs are not
+        // synthetic and are left alone.
+        if (credentials[ENV_SYNTHETIC_FIELD] && forgetSyntheticEnvDir(credentials[ENV_DIR_FIELD])) {
+          args.log?.debug?.("SESSION", `OpenCode ${result.response.status}: rotated synthesized env dir, next request re-mints`);
         }
         return result;
       }

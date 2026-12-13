@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { getProxyPoolById, updateProxyPool } from "@/models";
 import { testProxyUrl } from "@/lib/network/proxyTest";
+import { isWarpTransportError } from "@/lib/warp/diagnostics.js";
 import { fetch as undiciFetch } from "undici";
 
 async function testVercelRelay(relayUrl, timeoutMs = 10000) {
@@ -62,9 +63,26 @@ export async function POST(request, { params }) {
         console.error(`[proxy-pool-test] WARP engine start failed: ${e?.message || e}`);
       }
     }
-    const result = proxyPool.type === "vercel" || proxyPool.type === "cloudflare" || proxyPool.type === "deno" || proxyPool.type === "netlify"
+    let result = proxyPool.type === "vercel" || proxyPool.type === "cloudflare" || proxyPool.type === "deno" || proxyPool.type === "netlify"
       ? await testVercelRelay(testProxyUrlValue)
       : await testProxyUrl({ proxyUrl: testProxyUrlValue });
+
+    // WARP pools: a transport failure usually means the active slot's session
+    // is stale while its child still looks alive (ensureStarted only checks
+    // presence). Restart that slot once and retest, so the button recovers
+    // instead of just deactivating the pool below. The timeout string is
+    // testProxyUrl's collapse of an abort — a silent hang is the classic
+    // dead-tunnel symptom, so it counts as a transport failure here. HTTP
+    // error statuses (the proxy responded) never reach this branch.
+    let healed = false;
+    if (proxyPool.type === "warp" && !result.ok
+      && (result.error === "Proxy test timed out" || isWarpTransportError({ message: result.error }))) {
+      const { healWarpAfterTransportFailure, getActiveWarpPort, getActiveWarpUrl } = await import("@/lib/warp");
+      healed = await healWarpAfterTransportFailure(getActiveWarpPort());
+      if (healed) {
+        result = await testProxyUrl({ proxyUrl: getActiveWarpUrl() });
+      }
+    }
     const now = new Date().toISOString();
 
     await updateProxyPool(id, {
@@ -80,6 +98,7 @@ export async function POST(request, { params }) {
       statusText: result.statusText || null,
       error: result.error || null,
       elapsedMs: result.elapsedMs || 0,
+      healed,
       testedAt: now,
     });
   } catch (error) {

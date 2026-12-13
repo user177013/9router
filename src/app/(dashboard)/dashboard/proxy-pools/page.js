@@ -256,9 +256,9 @@ export default function ProxyPoolsPage() {
 
       await fetchProxyPools();
       if (data.ok) {
-        notify.success("Proxy test passed");
+        notify.success(data.healed ? "Proxy test passed (tunnel restarted)" : "Proxy test passed");
       } else {
-        notify.error("Proxy test failed");
+        notify.error(data.healed ? "Tunnel restarted but proxy test still failed" : "Proxy test failed");
       }
     } catch (error) {
       console.log("Error testing proxy pool:", error);

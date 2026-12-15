@@ -148,6 +148,39 @@ function formatCreditDate(value) {
   });
 }
 
+// Isolated 1s countdown so the whole Quota page does not re-render each tick.
+// `seconds` is the active refresh cadence: Totals mode polls the full pool on
+// a slower cadence, so its countdown must count that cadence, not the default.
+function RefreshCountdown({ seconds = 60 }) {
+  const [countdown, setCountdown] = useState(seconds);
+
+  useEffect(() => {
+    let id = null;
+    const start = () => {
+      if (!id) id = setInterval(() => setCountdown((prev) => (prev <= 1 ? seconds : prev - 1)), 1000);
+    };
+    const stop = () => {
+      if (id) {
+        clearInterval(id);
+        id = null;
+      }
+    };
+    const onVisibilityChange = () => (document.hidden ? stop() : start());
+    if (!document.hidden) start();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [seconds]);
+
+  return (
+    <span className="text-[10px] text-text-muted tabular-nums">
+      ({countdown}s)
+    </span>
+  );
+}
+
 function formatTimeRemaining(value) {
   if (!value) return "N/A";
   const diffMs = new Date(value).getTime() - Date.now();
@@ -174,7 +207,6 @@ export default function ProviderLimits() {
   const [lastUpdated, setLastUpdated] = useState(null);
   const [hasHydratedAutoRefresh, setHasHydratedAutoRefresh] = useState(false);
   const [refreshingAll, setRefreshingAll] = useState(false);
-  const [countdown, setCountdown] = useState(60);
   const [connectionsLoading, setConnectionsLoading] = useState(true);
   const [deletingId, setDeletingId] = useState(null);
   const [togglingId, setTogglingId] = useState(null);
@@ -245,7 +277,6 @@ export default function ProviderLimits() {
   });
 
   const intervalRef = useRef(null);
-  const countdownRef = useRef(null);
   const tickCountRef = useRef(0);
   // Re-entrancy guard: a full-pool sweep can outlast a refresh tick; without
   // this the next tick would stack a second sweep on top of the first.
@@ -644,7 +675,6 @@ export default function ProviderLimits() {
     if (refreshingAll) return;
 
     setRefreshingAll(true);
-    setCountdown(60);
 
     // Throttle Claude: poll its quota every Nth auto-tick (manual force bypasses)
     const tick = (tickCountRef.current += 1);
@@ -840,10 +870,6 @@ export default function ProviderLimits() {
         clearInterval(intervalRef.current);
         intervalRef.current = null;
       }
-      if (countdownRef.current) {
-        clearInterval(countdownRef.current);
-        countdownRef.current = null;
-      }
       return;
     }
 
@@ -852,24 +878,13 @@ export default function ProviderLimits() {
     // so Totals mode polls on a slower cadence to avoid a stampede of requests.
     const isTotals = viewMode === "totals";
     const cadenceMs = isTotals ? TOTALS_REFRESH_INTERVAL_MS : REFRESH_INTERVAL_MS;
-    const cadenceSeconds = Math.round(cadenceMs / 1000);
     intervalRef.current = setInterval(() => {
       if (isTotals) refreshTotalsPool();
       else refreshAll();
     }, cadenceMs);
 
-    // Countdown interval (resets to the active cadence when it hits zero)
-    setCountdown(cadenceSeconds);
-    countdownRef.current = setInterval(() => {
-      setCountdown((prev) => {
-        if (prev <= 1) return cadenceSeconds;
-        return prev - 1;
-      });
-    }, 1000);
-
     return () => {
       if (intervalRef.current) clearInterval(intervalRef.current);
-      if (countdownRef.current) clearInterval(countdownRef.current);
     };
   }, [autoRefresh, refreshAll, hasHydratedAutoRefresh, viewMode, refreshTotalsPool]);
 
@@ -888,24 +903,16 @@ export default function ProviderLimits() {
           clearInterval(intervalRef.current);
           intervalRef.current = null;
         }
-        if (countdownRef.current) {
-          clearInterval(countdownRef.current);
-          countdownRef.current = null;
-        }
       } else if (autoRefresh && hasHydratedAutoRefresh) {
         // Resume auto-refresh when tab becomes visible (route by active view,
         // and by the slower cadence in Totals mode so a full-pool sweep isn't
         // fired every minute after the tab returns to the foreground).
         const isTotals = viewMode === "totals";
         const cadenceMs = isTotals ? TOTALS_REFRESH_INTERVAL_MS : REFRESH_INTERVAL_MS;
-        const cadenceSeconds = Math.round(cadenceMs / 1000);
         intervalRef.current = setInterval(() => {
           if (isTotals) refreshTotalsPool();
           else refreshAll();
         }, cadenceMs);
-        countdownRef.current = setInterval(() => {
-          setCountdown((prev) => (prev <= 1 ? cadenceSeconds : prev - 1));
-        }, 1000);
       }
     };
 
@@ -1261,9 +1268,10 @@ export default function ProviderLimits() {
               Auto-refresh
             </span>
             {autoRefresh && (
-              <span className="text-[10px] text-text-muted tabular-nums">
-                ({countdown}s)
-              </span>
+              <RefreshCountdown
+                key={`${viewMode}-${lastUpdated?.getTime?.() ?? 0}`}
+                seconds={Math.round((viewMode === "totals" ? TOTALS_REFRESH_INTERVAL_MS : REFRESH_INTERVAL_MS) / 1000)}
+              />
             )}
           </button>
 

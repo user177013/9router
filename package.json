@@ -9,6 +9,7 @@
   "scripts": {
     "dev": "next dev --port 20127",
     "dev:webpack": "next dev --webpack --port 20127",
+    "prebuild": "node scripts/build-icon-font.mjs",
     "build": "next build --webpack",
     "postbuild": "node scripts/copy-standalone-assets.mjs",
     "postbuild:bun": "node scripts/copy-standalone-assets.mjs",
@@ -66,6 +67,8 @@
     "@tailwindcss/postcss": "^4.1.18",
     "eslint": "^9",
     "eslint-config-next": "16.4.6",
+    "fontverter": "^2.1.0",
+    "harfbuzzjs": "^1.6.4",
     "playwright-core": "^1.62.1",
     "postcss": "^8.5.6",
     "subset-font": "^2.10.0",

@@ -30,12 +30,25 @@ async function listFiles(dir) {
 function extractCandidates(source) {
   const candidates = new Set();
   const quotePattern = /["'`]([a-z][a-z0-9_]*)["'`]/g;
+  const lines = source.split("\n");
 
-  for (const line of source.split("\n")) {
-    if (/\bicon\b/i.test(line)) {
-      for (const match of line.matchAll(quotePattern)) candidates.add(match[1]);
+  // Icon-name maps span several lines around an "icon"-mentioning line
+  // (e.g. a PROFILE_ICON_BY_NAME table, or a `return "folder_shared"` below
+  // an icon-name helper), so single-word names are trusted within a window
+  // of such lines. Snake_case ligature names are distinctive enough to trust
+  // anywhere; coincidental ones only cost a glyph or two of font size.
+  const iconLines = [];
+  lines.forEach((line, i) => {
+    if (/icon/i.test(line)) iconLines.push(i);
+  });
+  const nearIconLine = (i) => iconLines.some((j) => Math.abs(j - i) <= 5);
+
+  lines.forEach((line, i) => {
+    for (const match of line.matchAll(quotePattern)) {
+      const name = match[1];
+      if (name.includes("_") || nearIconLine(i)) candidates.add(name);
     }
-  }
+  });
 
   for (const match of source.matchAll(new RegExp(ICON_CLASS, "g"))) {
     const tail = source.slice(match.index, match.index + 320);

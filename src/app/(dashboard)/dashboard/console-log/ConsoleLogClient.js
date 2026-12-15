@@ -27,7 +27,7 @@ const FILTER_STORAGE_KEY = "console-log:filters";
 
 /**
  * Normalizes stored filter preferences into valid filter state.
- * Postcondition: every known level key and `showTokenRefresh` is a boolean;
+ * Postcondition: every known level key, `showTokenRefresh` and `showCombo` is a boolean;
  * missing or non-boolean entries fall back to shown (`true`), so a stale or
  * hand-edited stored shape can never hide all output.
  */
@@ -41,6 +41,7 @@ function normalizeFilters(value) {
     activeLevels,
     showTokenRefresh:
       value && typeof value.showTokenRefresh === "boolean" ? value.showTokenRefresh : true,
+    showCombo: value && typeof value.showCombo === "boolean" ? value.showCombo : true,
   };
 }
 
@@ -63,6 +64,16 @@ function classifyLine(line) {
 // so quieting the noise never loses the useful signal.
 function isTokenSpam(line) {
   return classifyLine(line) === "info" && /\btoken|_token/i.test(line);
+}
+
+// Combo requests emit the same patterned info lines on every call: an entry
+// line (Combo "name" with N models/providers, strategy: ...) from the handlers,
+// then Trying model / Model ... succeeded under the [COMBO] tag, or the
+// [FUSION] panel lines for fusion combos. Like token refresh, these carry no
+// new signal on success, so the "Combo" toggle hides exactly these info-level
+// lines. WARN/ERROR combo lines (fallback, all models failed) stay visible.
+function isComboSpam(line) {
+  return classifyLine(line) === "info" && (/\[(COMBO|FUSION)\]/i.test(line) || /\bCombo\s+"/.test(line));
 }
 
 // Monotonic, stable line id. Module-scoped so ids never collide within a
@@ -133,6 +144,7 @@ export default function ConsoleLogClient() {
   // on (no suppression, current behavior); turn off to quiet the 100+ refresh
   // lines without hiding token warnings/errors.
   const [showTokenRefresh, setShowTokenRefresh] = useState(true);
+  const [showCombo, setShowCombo] = useState(true);
 
   // Filters persist across visits/remounts. Hydration runs in an effect (not a
   // lazy initializer) to match the server-rendered defaults, and saving is
@@ -148,6 +160,7 @@ export default function ConsoleLogClient() {
         const stored = normalizeFilters(JSON.parse(raw));
         setActiveLevels(stored.activeLevels);
         setShowTokenRefresh(stored.showTokenRefresh);
+        setShowCombo(stored.showCombo);
       }
     } catch {
       // Unavailable or malformed storage keeps the shown-by-default filters.
@@ -161,12 +174,12 @@ export default function ConsoleLogClient() {
     try {
       window.localStorage.setItem(
         FILTER_STORAGE_KEY,
-        JSON.stringify({ activeLevels, showTokenRefresh })
+        JSON.stringify({ activeLevels, showTokenRefresh, showCombo })
       );
     } catch {
       // Persistence is best-effort; the in-memory filter still applies.
     }
-  }, [activeLevels, showTokenRefresh, filtersHydrated]);
+  }, [activeLevels, showTokenRefresh, showCombo, filtersHydrated]);
 
   const commit = (ids, map) => {
     setLogIds(ids);
@@ -216,9 +229,10 @@ export default function ConsoleLogClient() {
         const line = logMap[id] ?? "";
         if (!activeLevels[classifyLine(line)]) return false;
         if (!showTokenRefresh && isTokenSpam(line)) return false;
+        if (!showCombo && isComboSpam(line)) return false;
         return true;
       }),
-    [logIds, logMap, activeLevels, showTokenRefresh]
+    [logIds, logMap, activeLevels, showTokenRefresh, showCombo]
   );
 
   useEffect(() => {
@@ -315,7 +329,7 @@ export default function ConsoleLogClient() {
     <div className="">
       <Card>
         <div className="flex flex-wrap items-center justify-between gap-2 px-4 pt-3 pb-2">
-          <div role="group" aria-label="Filter log levels and token refresh spam" className="flex flex-wrap items-center gap-1.5">
+          <div role="group" aria-label="Filter log levels, token refresh and combo spam" className="flex flex-wrap items-center gap-1.5">
             {LOG_LEVEL_FILTERS.map((lvl) => {
               const active = activeLevels[lvl.key];
               return (
@@ -351,6 +365,21 @@ export default function ConsoleLogClient() {
             >
               <span className={cn("size-2 rounded-full bg-cyan-400 transition-opacity", showTokenRefresh ? "" : "opacity-30")} />
               Token Refresh
+            </button>
+            <button
+              type="button"
+              aria-pressed={showCombo}
+              title={showCombo ? "All combo lines shown. Turn off to hide info-level combo spam (warnings & errors stay)." : "Hiding info-level combo spam. Warnings & errors stay visible."}
+              onClick={() => setShowCombo((v) => !v)}
+              className={cn(
+                "flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium transition-all",
+                showCombo
+                  ? "border-border-subtle bg-bg/60 text-text-main"
+                  : "border-transparent text-text-muted/40 hover:text-text-muted"
+              )}
+            >
+              <span className={cn("size-2 rounded-full bg-pink-400 transition-opacity", showCombo ? "" : "opacity-30")} />
+              Combo
             </button>
           </div>
           <Button size="sm" variant="outline" icon="delete" onClick={handleClear}>

@@ -517,6 +517,27 @@ export function forgetSyntheticEnvDir(workingDir) {
   return rotated;
 }
 
+/**
+ * Advance every synthesized dir to its next generation, so the next request
+ * from each identity presents a fresh project identity. Backs the provider
+ * screen's manual identity reset. Dirs taken from a caller's prompt are not
+ * in the store and are left alone. Returns the number of dirs rotated.
+ */
+export function resetSyntheticEnvDirs() {
+  let rotated = 0;
+  for (const [key, entry] of syntheticEnvDirs) {
+    entry.generation += 1;
+    entry.dir = syntheticDirFor(key, entry.generation);
+    rotated += 1;
+  }
+  return rotated;
+}
+
+/** Number of synthesized dirs currently cached, for display next to the manual reset. */
+export function syntheticEnvDirCount() {
+  return syntheticEnvDirs.size;
+}
+
 /** True when the marker is already present; a genuine opencode client is passthrough. */
 function systemCarriesEnv(system) {
   if (typeof system === "string") return system.includes(ENV_TAG);

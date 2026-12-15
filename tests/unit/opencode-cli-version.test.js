@@ -194,6 +194,53 @@ describe("opencodeCliVersion resolver", () => {
     expect(otherFetch).not.toHaveBeenCalled();
   });
 
+  it("refreshOpencodeCliVersion bypasses the ~12h schedule and updates state", async () => {
+    const mod = await freshModule();
+    const firstFetch = tagFetch("v2.6.3");
+    await mod.ensureOpencodeCliVersion(firstFetch, deps());
+
+    const secondFetch = tagFetch("v2.7.0");
+    await expect(mod.refreshOpencodeCliVersion(secondFetch, deps())).resolves.toBe("2.7.0");
+    expect(secondFetch).toHaveBeenCalledTimes(1);
+
+    const state = mod.getOpencodeCliVersionState();
+    expect(state.version).toBe("2.7.0");
+    expect(state.source).toBe("live");
+    expect(state.liveVersion).toBe("2.7.0");
+    expect(state.pinned).toBe(false);
+    expect(state.checking).toBe(false);
+    expect(state.lastCheckedAt).toBe(new Date(nowMs).toISOString());
+    expect(state.nextCheckAt).not.toBeNull();
+  });
+
+  it("reports fallback state before any poll, and keeps the version on a failed refresh", async () => {
+    const mod = await freshModule();
+    const before = mod.getOpencodeCliVersionState();
+    expect(before.version).toBe(FLOOR);
+    expect(before.source).toBe("fallback");
+    expect(before.liveVersion).toBeNull();
+    expect(before.lastCheckedAt).toBeNull();
+
+    const failingFetch = vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}) }));
+    await expect(mod.refreshOpencodeCliVersion(failingFetch, deps())).resolves.toBe(FLOOR);
+    const after = mod.getOpencodeCliVersionState();
+    expect(after.version).toBe(FLOOR);
+    expect(after.failureCount).toBe(1);
+    expect(after.lastCheckedAt).toBe(new Date(nowMs).toISOString());
+  });
+
+  it("refresh is a no-op under an env pin", async () => {
+    process.env.OPENCODE_CLI_VERSION = "3.1.4";
+    const mod = await freshModule();
+    const fetchImpl = tagFetch("v2.6.3");
+    await expect(mod.refreshOpencodeCliVersion(fetchImpl, deps())).resolves.toBe("3.1.4");
+    expect(fetchImpl).not.toHaveBeenCalled();
+    const state = mod.getOpencodeCliVersionState();
+    expect(state.pinned).toBe(true);
+    expect(state.pinnedVersion).toBe("3.1.4");
+    expect(state.source).toBe("pinned");
+  });
+
   it("a freshly imported module polls again (the restart guarantee)", async () => {
     const first = await freshModule();
     const firstFetch = tagFetch("v2.6.3");

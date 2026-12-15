@@ -11,7 +11,8 @@
 // Rep invariant: `current` is null or a validated major>=2 version string;
 // `nextCheckAt` is the earliest deps.now() at which a new lookup may start;
 // `inflight` is null or the single shared lookup promise; `failureCount`
-// counts consecutive failed polls and resets on any successful poll.
+// counts consecutive failed polls and resets on any successful poll;
+// `lastCheckedAt` is null until the first lookup settles, then its deps.now().
 
 const RELEASES_URL = "https://api.github.com/repos/anomalyco/opencode/releases/latest";
 const TTL_MS = 12 * 60 * 60 * 1000;
@@ -30,6 +31,7 @@ let current = null;
 let nextCheckAt = 0;
 let inflight = null;
 let failureCount = 0;
+let lastCheckedAt = null;
 
 const pinned = typeof process !== "undefined" && VERSION_RE.test(process.env?.OPENCODE_CLI_VERSION || "")
   ? process.env.OPENCODE_CLI_VERSION
@@ -50,6 +52,27 @@ function jitter(random, maxMs) {
 export function getOpencodeCliVersion() {
   if (pinned) return pinned;
   return current && cmp(current, OPENCODE_CLI_FALLBACK_VERSION) > 0 ? current : OPENCODE_CLI_FALLBACK_VERSION;
+}
+
+/**
+ * Snapshot of the poller state for display (provider screen). Never triggers
+ * a lookup. `source` is "pinned" (env override), "live" (a polled version
+ * above the floor is being served), or "fallback" (the bundled floor).
+ */
+export function getOpencodeCliVersionState() {
+  const live = !pinned && current && cmp(current, OPENCODE_CLI_FALLBACK_VERSION) > 0;
+  return {
+    version: getOpencodeCliVersion(),
+    pinned: !!pinned,
+    pinnedVersion: pinned,
+    fallbackVersion: OPENCODE_CLI_FALLBACK_VERSION,
+    liveVersion: current,
+    source: pinned ? "pinned" : live ? "live" : "fallback",
+    checking: inflight !== null,
+    lastCheckedAt: lastCheckedAt ? new Date(lastCheckedAt).toISOString() : null,
+    nextCheckAt: nextCheckAt ? new Date(nextCheckAt).toISOString() : null,
+    failureCount,
+  };
 }
 
 export function buildOpencodeUa() {
@@ -83,19 +106,23 @@ async function lookup(fetchImpl, now, random) {
     nextCheckAt = now() + backoff + jitter(random, FAILURE_JITTER_MS);
   } finally {
     clearTimeout(timer);
+    try { lastCheckedAt = now(); } catch { /* a throwing clock must not mask the poll outcome */ }
     inflight = null;
   }
 }
 
-// Refresh if stale. Never throws; failures keep the last known value.
+// Shared poll path. Never throws; failures keep the last known value and
+// reschedule via lookup()'s cadence/backoff.
 // Preconditions: fetchImpl (when given) is fetch-shaped; deps.now/deps.random
 // (when given) are zero-arg functions returning a timestamp / a number in [0,1).
-// Postconditions: resolves to getOpencodeCliVersion() either way.
-export async function ensureOpencodeCliVersion(fetchImpl, deps = {}) {
+// Postconditions: resolves to getOpencodeCliVersion() either way. An
+// in-flight lookup is always shared, never duplicated.
+async function pollOpencodeCliVersion(fetchImpl, deps, force) {
   try {
     const now = typeof deps?.now === "function" ? deps.now : Date.now;
     const random = typeof deps?.random === "function" ? deps.random : Math.random;
-    if (pinned || now() < nextCheckAt) return getOpencodeCliVersion();
+    if (pinned) return getOpencodeCliVersion();
+    if (!force && now() < nextCheckAt) return getOpencodeCliVersion();
     if (!inflight) {
       const impl = fetchImpl ?? (typeof globalThis !== "undefined" ? globalThis.fetch : undefined);
       inflight = lookup(impl, now, random);
@@ -106,4 +133,15 @@ export async function ensureOpencodeCliVersion(fetchImpl, deps = {}) {
     // freshness path (e.g. a throwing injected now) so callers never fail.
   }
   return getOpencodeCliVersion();
+}
+
+// Refresh if stale (the ~12h cadence; failures back off sooner).
+export async function ensureOpencodeCliVersion(fetchImpl, deps = {}) {
+  return pollOpencodeCliVersion(fetchImpl, deps, false);
+}
+
+// Fetch on demand, ignoring the schedule — the provider screen's manual
+// refresh. A pinned env override still wins and no lookup is started.
+export async function refreshOpencodeCliVersion(fetchImpl, deps = {}) {
+  return pollOpencodeCliVersion(fetchImpl, deps, true);
 }

@@ -230,6 +230,24 @@ export function forgetOpencodeSession(sessionId) {
   return removed;
 }
 
+/**
+ * Drop every minted session (stable per identity and translated per
+ * conversation) so the next request re-mints. Backs the provider screen's
+ * manual identity reset; client-supplied native ids are never cached here,
+ * so they are unaffected. Returns the number of entries removed.
+ */
+export function resetOpencodeSessions() {
+  const removed = stableOpencodeSessions.size + translatedOpencodeSessions.size;
+  stableOpencodeSessions.clear();
+  translatedOpencodeSessions.clear();
+  return removed;
+}
+
+/** Cached minted-session counts, for display next to the manual reset. */
+export function opencodeSessionCounts() {
+  return { stable: stableOpencodeSessions.size, translated: translatedOpencodeSessions.size };
+}
+
 function bodyHasSessionHints(body) {
   try {
     if (!body || typeof body !== "object") return false;

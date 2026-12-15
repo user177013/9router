@@ -393,11 +393,18 @@ function buildLayout(providers, activeSet, errorSet, reduceMotion = false) {
 
 export default function ProviderTopology({ providers = [], activeProviders = [], errorProvider = "" }) {
   const reduceMotion = usePrefersReducedMotion();
+  // The parent recreates activeProviders on every SSE activity event, so
+  // keying by array identity would rebuild the layout on each tick even when
+  // the active set is unchanged. Key by content to keep the Set stable.
+  const activeKey = useMemo(
+    () => [...new Set(activeProviders.map((id) => id.toLowerCase()))].sort().join(","),
+    [activeProviders]
+  );
+  const activeSet = useMemo(() => new Set(activeKey ? activeKey.split(",") : []), [activeKey]);
   const { nodes: layoutNodes, edges } = useMemo(() => {
-    const activeSet = new Set(activeProviders.map((id) => id.toLowerCase()));
     const errorSet = new Set(errorProvider ? [errorProvider.toLowerCase()] : []);
     return buildLayout(providers, activeSet, errorSet, reduceMotion);
-  }, [providers, activeProviders, errorProvider, reduceMotion]);
+  }, [providers, activeSet, errorProvider, reduceMotion]);
 
   // Carry xyflow's own measurements across layout rebuilds. buildLayout returns
   // fresh node objects on every activity change; without `measured` on them,

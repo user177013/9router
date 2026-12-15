@@ -944,16 +944,6 @@ export default function ProviderLimits() {
     [poolConnections, poolQuotaData, quotaVisibility],
   );
 
-  // Connection is depleted when any quota entry hit the threshold
-  const isConnectionDepleted = (conn) => {
-    const quotas = quotaData[conn.id]?.quotas;
-    if (!quotas?.length) return false;
-    return quotas.some((q) => {
-      if (!q.total || q.total <= 0) return false;
-      return calculatePercentage(q.used, q.total) <= DEPLETED_QUOTA_THRESHOLD;
-    });
-  };
-
   const bulkSetActive = useCallback(
     async (targetIds, isActive) => {
       if (!targetIds.length || bulkToggling) return;

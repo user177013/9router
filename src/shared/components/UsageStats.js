@@ -358,8 +358,7 @@ export default function UsageStats({ period: periodProp, setPeriod: setPeriodPro
       .then((r) => r.ok ? r.json() : null)
       .then((data) => {
         if (data) {
-          hasLoadedStats.current = true;
-          setStats((prev) => ({ ...prev, ...data }));
+          setPeriodStats((prev) => ({ ...prev, ...data }));
         }
       })
       .catch(() => {})

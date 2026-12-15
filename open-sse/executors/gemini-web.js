@@ -593,7 +593,7 @@ export class GeminiWebExecutor extends BaseExecutor {
       // and those bodies can't be re-read via CDP once the stream completes.
       const baseReply = await readReplyState(page);
 
-      if (hasTools) {
+      if (requestedTools != null && (!Array.isArray(requestedTools) || requestedTools.length > 0)) {
         const responseText = await waitForGeminiReply({
           page,
           baseCount: baseReply.count,

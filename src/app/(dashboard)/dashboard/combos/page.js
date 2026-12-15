@@ -991,7 +991,7 @@ function CapacityAdapterSection({ capacityAdapter, onChange, activeProviders, ge
             entry={capacityAdapter[cap.key] || EMPTY_CAP_ENTRY}
             onChange={(entry) => onChange({ ...capacityAdapter, [cap.key]: entry })}
             activeProviders={activeProviders}
-            getCaps={getModelCaps}
+            getCaps={getCaps}
           />
         ))}
       </div>

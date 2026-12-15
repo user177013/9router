@@ -23,6 +23,27 @@ const LOG_LEVEL_FILTERS = [
   { key: "debug", label: "Debug", dot: "bg-purple-400" },
 ];
 
+const FILTER_STORAGE_KEY = "console-log:filters";
+
+/**
+ * Normalizes stored filter preferences into valid filter state.
+ * Postcondition: every known level key and `showTokenRefresh` is a boolean;
+ * missing or non-boolean entries fall back to shown (`true`), so a stale or
+ * hand-edited stored shape can never hide all output.
+ */
+function normalizeFilters(value) {
+  const levels = value && typeof value === "object" ? value.activeLevels : null;
+  const activeLevels = {};
+  for (const { key } of LOG_LEVEL_FILTERS) {
+    activeLevels[key] = levels && typeof levels[key] === "boolean" ? levels[key] : true;
+  }
+  return {
+    activeLevels,
+    showTokenRefresh:
+      value && typeof value.showTokenRefresh === "boolean" ? value.showTokenRefresh : true,
+  };
+}
+
 // Buckets a line by level from its marker emoji (or [LEVEL] tag). Error and
 // response-failure markers are checked first so a line carrying two markers
 // lands in the more severe bucket; anything unrecognized is informational.
@@ -112,6 +133,40 @@ export default function ConsoleLogClient() {
   // on (no suppression, current behavior); turn off to quiet the 100+ refresh
   // lines without hiding token warnings/errors.
   const [showTokenRefresh, setShowTokenRefresh] = useState(true);
+
+  // Filters persist across visits/remounts. Hydration runs in an effect (not a
+  // lazy initializer) to match the server-rendered defaults, and saving is
+  // gated on it so the defaults cannot overwrite the stored choice on mount.
+  const [filtersHydrated, setFiltersHydrated] = useState(false);
+  // One-time read from external storage, so the sync setState is intentional;
+  // a lazy initializer would instead mismatch the server-rendered defaults.
+  /* eslint-disable react-hooks/set-state-in-effect */
+  useEffect(() => {
+    try {
+      const raw = window.localStorage.getItem(FILTER_STORAGE_KEY);
+      if (raw) {
+        const stored = normalizeFilters(JSON.parse(raw));
+        setActiveLevels(stored.activeLevels);
+        setShowTokenRefresh(stored.showTokenRefresh);
+      }
+    } catch {
+      // Unavailable or malformed storage keeps the shown-by-default filters.
+    }
+    setFiltersHydrated(true);
+  }, []);
+  /* eslint-enable react-hooks/set-state-in-effect */
+
+  useEffect(() => {
+    if (!filtersHydrated) return;
+    try {
+      window.localStorage.setItem(
+        FILTER_STORAGE_KEY,
+        JSON.stringify({ activeLevels, showTokenRefresh })
+      );
+    } catch {
+      // Persistence is best-effort; the in-memory filter still applies.
+    }
+  }, [activeLevels, showTokenRefresh, filtersHydrated]);
 
   const commit = (ids, map) => {
     setLogIds(ids);

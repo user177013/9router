@@ -907,6 +907,31 @@ export default function ProviderDetailPage() {
     });
   };
 
+  // Bulk toggle-activate selected connections (sets isActive=true) to undo a
+  // bulk-disable without reopening each connection's toggle by hand.
+  const handleBulkEnable = async () => {
+    const count = selectedConnectionIds.length;
+    if (count === 0) return;
+    let failed = 0;
+    const idsToEnable = [...selectedConnectionIds];
+    for (const id of idsToEnable) {
+      try {
+        const res = await fetch(`/api/providers/${id}`, {
+          method: "PUT",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ isActive: true }),
+        });
+        if (!res.ok) failed += 1;
+      } catch (error) {
+        console.log("Error enabling connection:", error);
+        failed += 1;
+      }
+    }
+    setConnections(prev => prev.map(c => (idsToEnable.includes(c.id) ? { ...c, isActive: true } : c)));
+    setSelectedConnectionIds([]);
+    if (failed > 0) alert(`Enabled ${idsToEnable.length - failed} connection(s), ${failed} failed.`);
+  };
+
   // Bulk-disable selected connections (sets isActive=false) without deleting,
   // so users can temporarily exclude them from routing/fallback for testing.
   const handleBulkDisable = async () => {
@@ -1675,6 +1700,16 @@ export default function ProviderDetailPage() {
               )}
               {connections.length > 0 && (
                 <>
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon="check_circle"
+                    onClick={handleBulkEnable}
+                    disabled={selectedConnectionIds.length === 0}
+                    title={selectedConnectionIds.length === 0 ? "Select connections first" : undefined}
+                  >
+                    {selectedConnectionIds.length > 0 ? `Enable (${selectedConnectionIds.length})` : "Enable"}
+                  </Button>
                   <Button
                     size="sm"
                     variant="secondary"

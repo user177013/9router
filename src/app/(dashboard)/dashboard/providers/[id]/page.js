@@ -103,6 +103,10 @@ export default function ProviderDetailPage() {
   const [modelsTestResetAt, setModelsTestResetAt] = useState(null);
   const [testingModelIds, setTestingModelIds] = useState(() => new Set());
   const [showAddCustomModel, setShowAddCustomModel] = useState(false);
+  // Optional prefill for the Add Custom Model modal: { id, caps } | null.
+  // Suggested-model chips open the modal pre-populated instead of auto-adding,
+  // so a model is never committed with no capability set before the user confirms.
+  const [addModelPrefill, setAddModelPrefill] = useState(null);
   const [showDisabledModels, setShowDisabledModels] = useState(false);
   const [selectedConnectionIds, setSelectedConnectionIds] = useState([]);
   const [bulkProxyPoolId, setBulkProxyPoolId] = useState("__none__");
@@ -1396,7 +1400,7 @@ export default function ProviderDetailPage() {
 
         {/* Add model button — inline, same style as model chips */}
         <button
-          onClick={() => setShowAddCustomModel(true)}
+          onClick={() => { setAddModelPrefill(null); setShowAddCustomModel(true); }}
           className="flex w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-primary/40 px-3 py-2 text-xs text-primary transition-colors hover:border-primary hover:bg-primary/5 sm:w-auto"
         >
           <span className="material-symbols-outlined text-sm">add</span>
@@ -1449,10 +1453,13 @@ export default function ProviderDetailPage() {
                 {notAdded.map((m) => (
                   <button
                     key={m.id}
-                    onClick={async () => {
-                      // Forward probed capabilities (vision/reasoning) so the stored
-                      // custom model reflects the real catalog instead of text-only.
-                      await handleAddCustomModel(m.id, "llm", providerStorageAlias, m.caps);
+                    onClick={() => {
+                      // Open the Add Model modal prefilled with the model id and, when
+                      // the catalog exposes them, its capabilities (vision/reasoning).
+                      // The user still confirms via the modal so no model is ever
+                      // committed with no capability set.
+                      setAddModelPrefill({ id: m.id, caps: m.caps });
+                      setShowAddCustomModel(true);
                     }}
                     className="flex items-center gap-1 px-2.5 py-1.5 rounded-lg border border-black/10 dark:border-white/10 text-xs text-text-muted hover:text-primary hover:border-primary/40 hover:bg-primary/5 transition-colors"
                     title={`${m.name} · ${(m.contextLength / 1000).toFixed(0)}k ctx`}
@@ -2134,11 +2141,16 @@ export default function ProviderDetailPage() {
           isOpen={showAddCustomModel}
           providerAlias={providerStorageAlias}
           providerDisplayAlias={providerDisplayAlias}
+          prefill={addModelPrefill}
           onSave={async (modelId, type, caps, transport) => {
             await handleAddCustomModel(modelId, type, providerStorageAlias, caps, transport);
+            setAddModelPrefill(null);
             setShowAddCustomModel(false);
           }}
-          onClose={() => setShowAddCustomModel(false)}
+          onClose={() => {
+            setAddModelPrefill(null);
+            setShowAddCustomModel(false);
+          }}
         />
       )}
 

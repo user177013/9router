@@ -7,7 +7,7 @@ import { CAPACITY_META, STT_TRANSPORT_META, STT_TRANSPORTS } from "@/shared/cons
 
 const defaultCaps = () => Object.fromEntries(Object.keys(CAPACITY_META).map((key) => [key, false]));
 
-export default function AddCustomModelModal({ isOpen, providerAlias, providerDisplayAlias, onSave, onClose }) {
+export default function AddCustomModelModal({ isOpen, providerAlias, providerDisplayAlias, onSave, onClose, prefill }) {
   const [modelId, setModelId] = useState("");
   const [caps, setCaps] = useState(defaultCaps);
   const [modelType, setModelType] = useState("llm");
@@ -17,10 +17,18 @@ export default function AddCustomModelModal({ isOpen, providerAlias, providerDis
   // Realtime dispatch marker for the transport select; "" = provider default REST.
   const [transport, setTransport] = useState("");
 
-  // Reset state when modal opens
+  // Reset state when modal opens, seeding from `prefill` when provided
+  // (e.g. a suggested-model chip that carries a known id + caps).
+  /* eslint-disable react-hooks/set-state-in-effect */
   useEffect(() => {
-    if (isOpen) { setModelId(""); setCaps(defaultCaps()); setModelType("llm"); setTransport(""); setTestStatus(null); setTestError(""); }
+    if (isOpen) {
+      setModelId(prefill?.id ? prefill.id : "");
+      setCaps({ ...defaultCaps(), ...(prefill?.caps || {}) });
+      setModelType("llm"); setTransport(""); setTestStatus(null); setTestError("");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
+  /* eslint-enable react-hooks/set-state-in-effect */
 
   // Strip provider's own alias prefix (e.g. "cc/model" -> "model" for cc provider)
   const stripAlias = (id) => {
@@ -177,4 +185,8 @@ AddCustomModelModal.propTypes = {
   providerDisplayAlias: PropTypes.string.isRequired,
   onSave: PropTypes.func.isRequired,
   onClose: PropTypes.func.isRequired,
+  prefill: PropTypes.shape({
+    id: PropTypes.string,
+    caps: PropTypes.object,
+  }),
 };

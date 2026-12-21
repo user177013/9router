@@ -24,8 +24,10 @@ const TIMEOUT_MS = 3000;
 const VERSION_RE = /^\d+\.\d+\.\d+$/;
 const TAG_RE = /^v(\d+)\.(\d+)\.(\d+)$/;
 
-// Verified live latest on 2026-12-12 (releases/latest -> v2.5.1).
-export const OPENCODE_CLI_FALLBACK_VERSION = "2.5.1";
+// Floor matches the 2.6.4 baseline verified against the free tier; the poller
+// still tracks GitHub Releases (live latest 2026-12-21: v2.6.6) so it survives
+// CLI distribution changes where the npm updater endpoint may not.
+export const OPENCODE_CLI_FALLBACK_VERSION = "2.6.4";
 
 let current = null;
 let nextCheckAt = 0;
@@ -77,6 +79,12 @@ export function getOpencodeCliVersionState() {
 
 export function buildOpencodeUa() {
   return `opencode/latest/${getOpencodeCliVersion()}/cli`;
+}
+
+/** True when `ua` is already an OpenCode 2.x CLI User-Agent shape. */
+export function hasValidOpencodeVersion(ua) {
+  const m = String(ua || "").match(/^opencode\/[a-z0-9-]+\/(\d+)\.\d+\.\d+\/[a-z0-9-]+$/i);
+  return !!m && parseInt(m[1], 10) >= 2;
 }
 
 async function lookup(fetchImpl, now, random) {

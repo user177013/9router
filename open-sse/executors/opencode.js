@@ -6,9 +6,9 @@ import { getThinkingLevels } from "../providers/thinkingLevels.js";
 import { injectReasoningContent } from "../utils/reasoningContentInjector.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { isMuseSparkModel } from "../providers/models/helpers.js";
-import { applyFingerprintTools, resolveEnvWorkingDir, forgetSyntheticEnvDir } from "../utils/opencodeFingerprint.js";
+import { applyFingerprintTools, resolveEnvWorkingDir, forgetSyntheticEnvDir, buildOpencodeTraceHeaders, opencodeProjectId } from "../utils/opencodeFingerprint.js";
 import { opencodeTlsFetch } from "../services/opencodeTlsClient.js";
-import { buildOpencodeUa, ensureOpencodeCliVersion } from "../utils/opencodeCliVersion.js";
+import { buildOpencodeUa, ensureOpencodeCliVersion, hasValidOpencodeVersion } from "../utils/opencodeCliVersion.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
 import {
   normalizeResponsesInput,
@@ -67,10 +67,6 @@ function sleep(ms, signal) {
   });
 }
 
-function hasValidOpencodeVersion(ua) {
-  const m = String(ua || "").match(/^opencode\/[a-z0-9-]+\/(\d+)\.\d+\.\d+\/[a-z0-9-]+$/i);
-  return !!m && parseInt(m[1], 10) >= 2;
-}
 // Models served by /inference/openai/v1/responses; every other model stays on /chat/completions.
 const RESPONSES_MODELS = new Set([
   "muse-spark-1.2-contributor-free",
@@ -571,6 +567,7 @@ export class OpenCodeExecutor extends BaseExecutor {
     const isOpencodeDownstream = hasValidOpencodeVersion(downstreamUa);
 
     const session = credentials?.[SESSION_FIELD] || this.prepareRequestCredentials({ credentials })[SESSION_FIELD];
+    const trace = buildOpencodeTraceHeaders(session);
 
     // Mirrors the v2 CLI. Upstream needs x-opencode-session-id next to
     // x-opencode-session, and rejects any x-opencode-request (v1 only) with 403.
@@ -583,7 +580,9 @@ export class OpenCodeExecutor extends BaseExecutor {
       "x-opencode-session-id": session,
       "x-session-affinity": session,
       "x-session-id": session,
-      "x-opencode-project": lower["x-opencode-project"] || "global",
+      "x-opencode-project": opencodeProjectId(lower["x-opencode-project"]),
+      b3: trace.b3,
+      traceparent: trace.traceparent,
       "Accept": stream ? "text/event-stream" : "*/*",
     };
     if (url.endsWith("/messages")) headers["anthropic-version"] = ANTHROPIC_API_VERSION;

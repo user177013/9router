@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const MODULE_PATH = "../../open-sse/utils/opencodeCliVersion.js";
 const HOUR_MS = 60 * 60 * 1000;
 const MIN_MS = 60 * 1000;
-const FLOOR = "2.5.1";
+const FLOOR = "2.6.4";
 
 let nowMs;
 const deps = () => ({ now: () => nowMs, random: () => 0 });
@@ -41,21 +41,21 @@ describe("opencodeCliVersion resolver", () => {
     expect(mod.getOpencodeCliVersion()).toBe(FLOOR);
     expect(mod.buildOpencodeUa()).toBe(`opencode/latest/${FLOOR}/cli`);
 
-    const fetchImpl = tagFetch("v2.6.3");
-    await expect(mod.ensureOpencodeCliVersion(fetchImpl, deps())).resolves.toBe("2.6.3");
+    const fetchImpl = tagFetch("v2.6.5");
+    await expect(mod.ensureOpencodeCliVersion(fetchImpl, deps())).resolves.toBe("2.6.5");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
-    expect(mod.buildOpencodeUa()).toBe("opencode/latest/2.6.3/cli");
+    expect(mod.buildOpencodeUa()).toBe("opencode/latest/2.6.5/cli");
   });
 
   it("polls the GitHub latest-release endpoint with explicit headers", async () => {
     const mod = await freshModule();
-    const fetchImpl = tagFetch("v2.6.3");
+    const fetchImpl = tagFetch("v2.6.5");
     await mod.ensureOpencodeCliVersion(fetchImpl, deps());
 
     const [url, init] = fetchImpl.mock.calls[0];
     expect(url).toBe("https://api.github.com/repos/anomalyco/opencode/releases/latest");
     expect(init.headers.Accept).toBe("application/vnd.github+json");
-    expect(init.headers["User-Agent"]).toMatch(/^opencode\/latest\/2\.5\.1\/cli$/);
+    expect(init.headers["User-Agent"]).toMatch(/^opencode\/latest\/2\.6\.4\/cli$/);
     expect(init.signal).toBeInstanceOf(AbortSignal);
   });
 
@@ -80,7 +80,7 @@ describe("opencodeCliVersion resolver", () => {
 
   it("staggers the 12h check by the injected jitter", async () => {
     const mod = await freshModule();
-    const fetchImpl = tagFetch("v2.6.3");
+    const fetchImpl = tagFetch("v2.6.5");
     const jitterDeps = { now: () => nowMs, random: () => 0.5 };
     await mod.ensureOpencodeCliVersion(fetchImpl, jitterDeps);
 
@@ -118,7 +118,7 @@ describe("opencodeCliVersion resolver", () => {
     let failing = true;
     const fetchImpl = vi.fn(async () => {
       if (failing) throw new Error("network down");
-      return { ok: true, status: 200, json: async () => ({ tag_name: "v2.6.3" }) };
+      return { ok: true, status: 200, json: async () => ({ tag_name: "v2.6.5" }) };
     });
 
     await expect(mod.ensureOpencodeCliVersion(fetchImpl, deps())).resolves.toBe(FLOOR);
@@ -134,7 +134,7 @@ describe("opencodeCliVersion resolver", () => {
 
     failing = false;
     nowMs += 2 * HOUR_MS;
-    await expect(mod.ensureOpencodeCliVersion(fetchImpl, deps())).resolves.toBe("2.6.3");
+    await expect(mod.ensureOpencodeCliVersion(fetchImpl, deps())).resolves.toBe("2.6.5");
 
     // Success reset the schedule: next check is the full cadence, not backoff.
     const calls = fetchImpl.mock.calls.length;
@@ -170,8 +170,8 @@ describe("opencodeCliVersion resolver", () => {
   it("ignores a malformed env pin", async () => {
     process.env.OPENCODE_CLI_VERSION = "3.1";
     const mod = await freshModule();
-    const fetchImpl = tagFetch("v2.6.3");
-    await expect(mod.ensureOpencodeCliVersion(fetchImpl, deps())).resolves.toBe("2.6.3");
+    const fetchImpl = tagFetch("v2.6.5");
+    await expect(mod.ensureOpencodeCliVersion(fetchImpl, deps())).resolves.toBe("2.6.5");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
   });
 
@@ -181,22 +181,22 @@ describe("opencodeCliVersion resolver", () => {
     const gate = new Promise((resolve) => { release = resolve; });
     const fetchImpl = vi.fn(async () => {
       await gate;
-      return { ok: true, status: 200, json: async () => ({ tag_name: "v2.6.3" }) };
+      return { ok: true, status: 200, json: async () => ({ tag_name: "v2.6.5" }) };
     });
     const otherFetch = tagFetch("v9.9.9");
 
     const first = mod.ensureOpencodeCliVersion(fetchImpl, deps());
     const second = mod.ensureOpencodeCliVersion(otherFetch, deps());
     release();
-    await expect(first).resolves.toBe("2.6.3");
-    await expect(second).resolves.toBe("2.6.3");
+    await expect(first).resolves.toBe("2.6.5");
+    await expect(second).resolves.toBe("2.6.5");
     expect(fetchImpl).toHaveBeenCalledTimes(1);
     expect(otherFetch).not.toHaveBeenCalled();
   });
 
   it("refreshOpencodeCliVersion bypasses the ~12h schedule and updates state", async () => {
     const mod = await freshModule();
-    const firstFetch = tagFetch("v2.6.3");
+    const firstFetch = tagFetch("v2.6.5");
     await mod.ensureOpencodeCliVersion(firstFetch, deps());
 
     const secondFetch = tagFetch("v2.7.0");
@@ -232,7 +232,7 @@ describe("opencodeCliVersion resolver", () => {
   it("refresh is a no-op under an env pin", async () => {
     process.env.OPENCODE_CLI_VERSION = "3.1.4";
     const mod = await freshModule();
-    const fetchImpl = tagFetch("v2.6.3");
+    const fetchImpl = tagFetch("v2.6.5");
     await expect(mod.refreshOpencodeCliVersion(fetchImpl, deps())).resolves.toBe("3.1.4");
     expect(fetchImpl).not.toHaveBeenCalled();
     const state = mod.getOpencodeCliVersionState();
@@ -243,7 +243,7 @@ describe("opencodeCliVersion resolver", () => {
 
   it("a freshly imported module polls again (the restart guarantee)", async () => {
     const first = await freshModule();
-    const firstFetch = tagFetch("v2.6.3");
+    const firstFetch = tagFetch("v2.6.5");
     await first.ensureOpencodeCliVersion(firstFetch, deps());
     expect(firstFetch).toHaveBeenCalledTimes(1);
 

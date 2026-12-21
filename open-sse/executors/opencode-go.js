@@ -3,6 +3,8 @@ import { DefaultExecutor } from "./default.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { getModelTargetFormat } from "../config/providerModels.js";
 import { FORMATS } from "../translator/formats.js";
+import { buildOpencodeTraceHeaders, opencodeProjectId } from "../utils/opencodeFingerprint.js";
+import { buildOpencodeUa, hasValidOpencodeVersion } from "../utils/opencodeCliVersion.js";
 import {
   normalizeResponsesInput,
   clampResponsesCallId,
@@ -145,13 +147,23 @@ export class OpenCodeGoExecutor extends DefaultExecutor {
   buildHeaders(credentials, stream = true, url, model) {
     const headers = super.buildHeaders(credentials || {}, stream, url, model);
     const prepared = credentials?.[SESSION_FIELD];
-    if (prepared) {
-      headers[SESSION_HEADER] = prepared;
-      return headers;
-    }
+    const session = prepared || this.prepareRequestCredentials({ credentials })[SESSION_FIELD];
+    const raw = credentials?.rawHeaders || {};
+    const lower = {};
+    for (const [k, v] of Object.entries(raw)) lower[k.toLowerCase()] = v;
+    const trace = buildOpencodeTraceHeaders(session);
 
-    const fallback = this.prepareRequestCredentials({ credentials });
-    headers[SESSION_HEADER] = fallback[SESSION_FIELD];
+    // Mirror the v2 CLI header set on the Go lane too.
+    headers[SESSION_HEADER] = session;
+    headers["x-opencode-session-id"] = session;
+    headers["x-session-affinity"] = session;
+    headers["x-session-id"] = session;
+    headers["x-opencode-client"] = lower["x-opencode-client"] || "cli";
+    headers["x-opencode-project"] = opencodeProjectId(lower["x-opencode-project"]);
+    const downstreamUa = lower["user-agent"] || "";
+    headers["User-Agent"] = hasValidOpencodeVersion(downstreamUa) ? downstreamUa : buildOpencodeUa();
+    headers.b3 = trace.b3;
+    headers.traceparent = trace.traceparent;
     return headers;
   }
 

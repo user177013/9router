@@ -26,6 +26,35 @@ import crypto from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 
+/**
+ * Render the trace headers OpenCode 2.x sends on v2 requests: one deterministic
+ * trace id per session (so spans correlate across a conversation) with a fresh
+ * span per request, in B3 single-header and W3C traceparent spellings.
+ */
+export function buildOpencodeTraceHeaders(session) {
+  const traceId = crypto.createHash("sha256").update(`trace\0${session ?? ""}`).digest("hex").slice(0, 32);
+  const spanId = crypto.randomBytes(8).toString("hex");
+  const parentId = crypto.randomBytes(8).toString("hex");
+  return {
+    b3: `${traceId}-${spanId}-1-${parentId}`,
+    traceparent: `00-${traceId}-${spanId}-01`,
+  };
+}
+
+const GIT_COMMIT_RE = /^[0-9a-f]{40}$/;
+
+/**
+ * Render `x-opencode-project` in the shape the v2 gate accepts: "global" and a
+ * 40-hex git root commit pass verbatim; any other value (a path, a prj_* id)
+ * is hashed into the same 40-hex shape so one project stays one stable id and
+ * never reaches upstream in a form the v2 gate rejects with 403 FreeTierError.
+ */
+export function opencodeProjectId(project) {
+  const value = String(project ?? "").trim() || "global";
+  if (value === "global" || GIT_COMMIT_RE.test(value)) return value;
+  return crypto.createHash("sha256").update(`opencode-project\0${value}`).digest("hex").slice(0, 40);
+}
+
 /** Names appended when missing: the gate refuses requests without them. */
 export const OPENCODE_FINGERPRINT_TOOLS = ["read", "shell"];
 

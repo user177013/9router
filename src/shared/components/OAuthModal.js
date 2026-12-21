@@ -4,6 +4,7 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import PropTypes from "prop-types";
 import { Modal, Button, Input } from "@/shared/components";
 import { useCopyToClipboard } from "@/shared/hooks/useCopyToClipboard";
+import { buildOAuthRedirectUri, isLoopbackHostname } from "@/lib/oauth/redirectUri";
 
 // Providers using the dynamic-port local callback proxy.
 // Browser OAuth: popup → auto callback → auto exchange → poll-status.
@@ -32,8 +33,10 @@ const PASTE_TOKEN_PROVIDERS = {
 
 /**
  * OAuth Modal Component
- * - Localhost: Auto callback via popup message
- * - Remote: Manual paste callback URL
+ * - Dynamic same-origin callback (loopback, LAN IP, or public URL): auto-confirm
+ *   via popup relay (postMessage / BroadcastChannel / localStorage)
+ * - Cross-origin loopback redirect (fixed-port CLI or Google-only clients):
+ *   manual paste callback URL
  */
 export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, onClose, oauthMeta, idcConfig, reconnectConnectionId }) {
   const [step, setStep] = useState("waiting"); // waiting | input | success | error
@@ -65,20 +68,12 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   const startOAuthFlowRef = useRef(null);
   const { copied, copy } = useCopyToClipboard();
 
-  // State for client-only values to avoid hydration mismatch
-  const [isLocalhost, setIsLocalhost] = useState(false);
-  const [placeholderUrl, setPlaceholderUrl] = useState("/callback?code=...");
   const callbackProcessedRef = useRef(false);
-
-  // Detect if running on localhost (client-side only)
-  useEffect(() => {
-    if (typeof window !== "undefined") {
-      setIsLocalhost(
-        window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1"
-      );
-      setPlaceholderUrl(`${window.location.origin}/callback?code=...`);
-    }
-  }, []);
+  // Placeholder follows the visiting origin. Derived at render (not state) so
+  // the server markup stays stable and no effect-driven setState is needed.
+  const placeholderUrl = typeof window !== "undefined"
+    ? `${window.location.origin}/callback?code=...`
+    : "/callback?code=...";
 
   // Define all useCallback hooks BEFORE the useEffects that reference them
 
@@ -371,18 +366,12 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         return;
       }
 
-      // Authorization code flow - build redirect URI (some providers require fixed ports)
+      // Authorization code flow - build redirect URI from the visiting origin.
+      // Fixed-port loopback clients (codex/chatgpt/xai) and Google-only clients
+      // stay on loopback; everything else must land back on this exact origin
+      // so the modal can auto-confirm the callback.
       const appPort = window.location.port || (window.location.protocol === "https:" ? "443" : "80");
-      let redirectUri;
-      if (provider === "codex") {
-        redirectUri = "http://localhost:1455/auth/callback";
-      } else if (provider === "chatgpt") {
-        redirectUri = "http://127.0.0.1:1456/auth/callback";
-      } else if (provider === "xai") {
-        redirectUri = "http://127.0.0.1:56121/callback";
-      } else {
-        redirectUri = `http://localhost:${appPort}/callback`;
-      }
+      const redirectUri = buildOAuthRedirectUri(window.location, provider);
 
       // Build authorize URL first to get codeVerifier/state for codex server-side mode
       const authorizeUrl = new URL(`/api/oauth/${provider}/authorize`, window.location.origin);
@@ -401,6 +390,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         try {
           const proxyUrl = new URL(`/api/oauth/codex/start-proxy`, window.location.origin);
           proxyUrl.searchParams.set("app_port", appPort);
+          proxyUrl.searchParams.set("app_origin", window.location.origin);
           proxyUrl.searchParams.set("state", data.state);
           proxyUrl.searchParams.set("code_verifier", data.codeVerifier);
           proxyUrl.searchParams.set("redirect_uri", redirectUri);
@@ -420,6 +410,7 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         try {
           const proxyUrl = new URL(`/api/oauth/xai/start-proxy`, window.location.origin);
           proxyUrl.searchParams.set("app_port", appPort);
+          proxyUrl.searchParams.set("app_origin", window.location.origin);
           proxyUrl.searchParams.set("state", data.state);
           proxyUrl.searchParams.set("code_verifier", data.codeVerifier);
           proxyUrl.searchParams.set("redirect_uri", redirectUri);
@@ -506,16 +497,26 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
         if (!popupRef.current) {
           setStep("input");
         }
-      } else if (!isLocalhost || provider === "codex" || provider === "xai" || provider === "chatgpt") {
-        // Non-localhost or proxy failed: manual input mode
-        setStep("input");
-        window.open(data.authUrl, "_blank");
       } else {
-        // Localhost (non-Codex/xAI): Open popup and wait for message
-        setStep("waiting");
-        popupRef.current = window.open(data.authUrl, "oauth_popup", "width=600,height=700");
-        if (!popupRef.current) {
+        // Auto-confirm only when the callback lands on this dashboard's own
+        // origin (dynamic redirect). Fixed-loopback redirects opened from a
+        // different origin (proxy failed, Google-only clients) fall back to
+        // manual paste.
+        let redirectIsSameOrigin = false;
+        try {
+          redirectIsSameOrigin = new URL(redirectUri).origin === window.location.origin;
+        } catch {
+          redirectIsSameOrigin = false;
+        }
+        if (redirectIsSameOrigin) {
+          setStep("waiting");
+          popupRef.current = window.open(data.authUrl, "oauth_popup", "width=600,height=700");
+          if (!popupRef.current) {
+            setStep("input");
+          }
+        } else {
           setStep("input");
+          window.open(data.authUrl, "_blank");
         }
       }
     } catch (err) {
@@ -653,10 +654,15 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
 
     // Method 1: postMessage from popup
     const handleMessage = (event) => {
-      // Allow messages from same origin or localhost (any port)
-      const isLocalhost = event.origin.includes("localhost") || event.origin.includes("127.0.0.1");
+      // Allow messages from same origin or any loopback origin (any port)
       const isSameOrigin = event.origin === window.location.origin;
-      if (!isLocalhost && !isSameOrigin) return;
+      let isLoopbackOrigin = false;
+      try {
+        isLoopbackOrigin = isLoopbackHostname(new URL(event.origin).hostname);
+      } catch {
+        isLoopbackOrigin = false;
+      }
+      if (!isSameOrigin && !isLoopbackOrigin) return;
       
       if (event.data?.type === "oauth_callback") {
         handleCallback(event.data.data);
@@ -858,11 +864,14 @@ export default function OAuthModal({ isOpen, provider, providerInfo, onSuccess, 
   const modalTitle = reconnectConnectionId
     ? `Reconnect ${providerInfo.name}`
     : isXaiProvider ? "Connect Grok Build OAuth" : `Connect ${providerInfo.name}`;
+  const redirectPlaceholder = authData?.redirectUri
+    ? `${authData.redirectUri}?code=...`
+    : placeholderUrl;
   const manualPlaceholder = isXaiProvider
     ? "http://127.0.0.1:56121/callback?code=... or copied code"
     : isKimchiProvider
-      ? `${placeholderUrl.replace("code=...", "token=...")} or copied token`
-      : placeholderUrl;
+      ? `${redirectPlaceholder.replace("code=...", "token=...")} or copied token`
+      : redirectPlaceholder;
 
   return (
     <Modal isOpen={isOpen} title={modalTitle} onClose={handleClose} size="lg">

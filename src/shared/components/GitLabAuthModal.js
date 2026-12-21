@@ -3,13 +3,15 @@
 import { useState } from "react";
 import PropTypes from "prop-types";
 import { Modal, Button, Input, OAuthModal } from "@/shared/components";
+import { buildOAuthRedirectUri } from "@/lib/oauth/redirectUri";
 
 const GITLAB_COM = "https://gitlab.com";
 
+// Must match the redirect_uri OAuthModal builds for the gitlab provider,
+// otherwise GitLab rejects the authorize request.
 function getRedirectUri() {
-  if (typeof window === "undefined") return "http://localhost/callback";
-  const port = window.location.port || (window.location.protocol === "https:" ? "443" : "80");
-  return `http://localhost:${port}/callback`;
+  if (typeof window === "undefined") return "http://localhost:20128/callback";
+  return buildOAuthRedirectUri(window.location, "gitlab");
 }
 
 /**

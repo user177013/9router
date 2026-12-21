@@ -187,12 +187,32 @@ function renderCodexResultPage(success, message) {
 </div></body></html>`;
 }
 
+// Build the dashboard callback URL for the legacy channel fallback. The proxy
+// can be reached from a browser on a LAN IP or public origin, so redirect back
+// to the origin the dashboard request came from, not a hardcoded localhost.
+function buildAppCallbackUrl(appPort, appOrigin, search) {
+  let base = "";
+  if (appOrigin) {
+    try {
+      const parsed = new URL(String(appOrigin).trim());
+      if (parsed.protocol === "http:" || parsed.protocol === "https:") {
+        base = parsed.origin;
+      }
+    } catch {
+      base = "";
+    }
+  }
+  if (!base) base = `http://localhost:${appPort}`;
+  return `${base}/callback${search}`;
+}
+
 /**
  * Start Codex proxy on fixed port 1455.
  * Mode A (server-side): if any session was registered, proxy auto-exchanges + saves DB.
- * Mode B (channel fallback): if no session, proxy 302 redirects to app port for legacy channel-based flow.
+ * Mode B (channel fallback): if no session, proxy 302 redirects to the dashboard
+ * origin (appOrigin when given, otherwise localhost:appPort) for legacy channel flow.
  */
-export function startCodexProxy(appPort) {
+export function startCodexProxy(appPort, appOrigin = null) {
   return new Promise((resolve) => {
     if (codexProxyServer) {
       resolve({ success: true });
@@ -260,7 +280,7 @@ export function startCodexProxy(appPort) {
       }
 
       // Mode B: legacy channel fallback — 302 redirect to app /callback
-      const redirectUrl = `http://localhost:${appPort}/callback${url.search}`;
+      const redirectUrl = buildAppCallbackUrl(appPort, appOrigin, url.search);
       res.writeHead(302, { Location: redirectUrl });
       res.end();
       stopCodexProxy();
@@ -334,9 +354,10 @@ function renderXaiResultPage(success, message) {
 /**
  * Start xAI proxy on fixed port 56121.
  * Mode A (server-side): if any session was registered, proxy auto-exchanges + saves DB.
- * Mode B (channel fallback): if no session, proxy 302 redirects to app port.
+ * Mode B (channel fallback): if no session, proxy 302 redirects to the dashboard
+ * origin (appOrigin when given, otherwise localhost:appPort).
  */
-export function startXaiProxy(appPort) {
+export function startXaiProxy(appPort, appOrigin = null) {
   return new Promise((resolve) => {
     if (xaiProxyServer) {
       resolve({ success: true });
@@ -402,7 +423,7 @@ export function startXaiProxy(appPort) {
       }
 
       // Mode B: legacy fallback redirect
-      const redirectUrl = `http://localhost:${appPort}/callback${url.search}`;
+      const redirectUrl = buildAppCallbackUrl(appPort, appOrigin, url.search);
       res.writeHead(302, { Location: redirectUrl });
       res.end();
       stopXaiProxy();

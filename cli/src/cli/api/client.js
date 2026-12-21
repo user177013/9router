@@ -224,9 +224,17 @@ async function getProviderModels(id) {
  */
 async function getOAuthAuthUrl(provider) {
   // Codex requires fixed port 1455 and path /auth/callback
-  const redirectUri = provider === "codex" 
-    ? "http://localhost:1455/auth/callback"
-    : "http://localhost:20128/callback";
+  if (provider === "codex") {
+    const redirectUri = "http://localhost:1455/auth/callback";
+    return makeRequest("GET", `/api/oauth/${provider}/authorize?redirect_uri=${encodeURIComponent(redirectUri)}`);
+  }
+  // Follow the configured API endpoint so a remote/tunnelled host gets a
+  // callback URL on that same origin instead of localhost:20128.
+  const isDefaultPort =
+    (config.protocol === "https:" && Number(config.port) === 443) ||
+    (config.protocol === "http:" && Number(config.port) === 80);
+  const authority = isDefaultPort ? config.host : `${config.host}:${config.port}`;
+  const redirectUri = `${config.protocol}//${authority}/callback`;
   return makeRequest("GET", `/api/oauth/${provider}/authorize?redirect_uri=${encodeURIComponent(redirectUri)}`);
 }
 

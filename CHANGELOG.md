@@ -1,6 +1,7 @@
 # Unreleased
  
 ## Features
+- **API keys**: add a one-click **Create 24h Key** action on the endpoint page that creates a disposable key expiring after 24 hours and copies it to the clipboard, falling back to the created-key dialog if clipboard access is blocked; also add a **24 hours** expiry preset to the standard create/edit key forms.
 - **Combos**: sort combos by name and resolve model capabilities asynchronously from the server-side catalog.
 - **Models**: use live provider catalogs to resolve model capabilities, thinking levels, and token limits for compatible routes and model listings.
 - **OpenCode**: keep the free-lane User-Agent current by polling the live CLI version.

@@ -25,6 +25,29 @@ import styles from "./components/KeyEditor.module.css";
 import KeyLimitFields, { limitFormFromKey, limitFormError, limitPayloadFromForm } from "./components/KeyLimitFields";
 import { KeyLimitBadge, KeyLimitMeter } from "./components/KeyLimitStatus";
 import { API_KEY_NAME_MAX_LENGTH, API_KEY_NOTE_MAX_LENGTH } from "@/shared/constants/apiKeys.js";
+import { useNotificationStore } from "@/store/notificationStore";
+import { disposableKeyPayload } from "./components/disposableKey";
+
+async function writeTextToClipboard(text) {
+  if (navigator.clipboard?.writeText) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch { /* fall through to the legacy path */ }
+  }
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  document.body.removeChild(textarea);
+  return ok;
+}
+
 export default function APIPageClient({ machineId }) {
   const [keys, setKeys] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -34,6 +57,9 @@ export default function APIPageClient({ machineId }) {
   const [createError, setCreateError] = useState("");
   const [createdKey, setCreatedKey] = useState(null);
   const [savingKey, setSavingKey] = useState(false);
+  const [creatingDisposable, setCreatingDisposable] = useState(false);
+  const notifySuccess = useNotificationStore((state) => state.success);
+  const notifyError = useNotificationStore((state) => state.error);
   const [editAccess, setEditAccess] = useState(KEY_ACCESS_UNRESTRICTED);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [confirmState, setConfirmState] = useState(null);
@@ -639,6 +665,51 @@ export default function APIPageClient({ machineId }) {
     setCreateError("");
   };
 
+  const handleCreateDisposableKey = async () => {
+    if (creatingDisposable) return;
+    setCreatingDisposable(true);
+
+    const request = fetch("/api/keys", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(disposableKeyPayload()),
+    }).then(async (res) => {
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.error || "Failed to create disposable key");
+      return data;
+    });
+
+    // Set up the clipboard write before awaiting the request so Safari still
+    // sees the click's transient activation. Browsers without promise-valued
+    // ClipboardItem reject here and fall back to writeText after creation.
+    let copied = false;
+    if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+      try {
+        const blob = request.then((data) => new Blob([data.key], { type: "text/plain" }));
+        await navigator.clipboard.write([new ClipboardItem({ "text/plain": blob })]);
+        copied = true;
+      } catch { /* fall back below */ }
+    }
+
+    try {
+      const data = await request;
+      // Copy before the list refresh so the legacy fallback still runs close
+      // to the user's click.
+      if (!copied) copied = await writeTextToClipboard(data.key);
+      await fetchData();
+      if (copied) {
+        notifySuccess("Copied to clipboard · Expires in 24 hours", `Created "${data.name}"`);
+      } else {
+        setCreatedKey(data.key);
+      }
+    } catch (error) {
+      console.log("Error creating disposable key:", error);
+      notifyError(error.message || "Failed to create disposable key");
+    } finally {
+      setCreatingDisposable(false);
+    }
+  };
+
   const handleCreateKey = async () => {
     if (savingKey || !newKeyName.trim()) return;
     const invalid = limitFormError(newKeyLimits);
@@ -1048,15 +1119,27 @@ export default function APIPageClient({ machineId }) {
 
       {/* API Keys */}
       <Card id="require-api-key" className="lg-pane">
-        <div className="flex items-center justify-between mb-4">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
           <h2 className="text-lg font-semibold flex items-center gap-2">
             <span className="material-symbols-outlined text-primary">vpn_key</span>
             API Keys
           </h2>
           {keys.length > 0 && (
-            <Button icon="add" onClick={() => setShowAddModal(true)}>
-              Create Key
-            </Button>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button
+                variant="secondary"
+                icon="timer"
+                size="md"
+                onClick={handleCreateDisposableKey}
+                loading={creatingDisposable}
+                title="Creates a disposable key valid for 24 hours and copies it to your clipboard"
+              >
+                Create 24h Key
+              </Button>
+              <Button icon="add" onClick={() => setShowAddModal(true)}>
+                Create Key
+              </Button>
+            </div>
           )}
         </div>
 
@@ -1086,9 +1169,14 @@ export default function APIPageClient({ machineId }) {
             </div>
             <p className="text-text-main font-medium mb-1">No API keys yet</p>
             <p className="text-sm text-text-muted mb-4">Create your first API key to get started</p>
-            <Button icon="add" onClick={() => setShowAddModal(true)}>
-              Create Key
-            </Button>
+            <div className="flex flex-wrap items-center justify-center gap-2">
+              <Button variant="secondary" icon="timer" onClick={handleCreateDisposableKey} loading={creatingDisposable}>
+                Create 24h Key
+              </Button>
+              <Button icon="add" onClick={() => setShowAddModal(true)}>
+                Create Key
+              </Button>
+            </div>
           </div>
         ) : (
           <div className="flex flex-col">

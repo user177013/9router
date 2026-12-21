@@ -22,6 +22,7 @@ export const KEY_LIMIT_WARN_RATIO = 0.8;
 export const KEY_LIMIT_MAX = { usd: 1_000_000, tokens: 1_000_000_000_000 };
 export const KEY_EXPIRY_PRESETS = [
   { value: "never", label: "Never", days: null },
+  { value: "24h", label: "24 hours", days: 1 },
   { value: "7d", label: "7 days", days: 7 },
   { value: "30d", label: "30 days", days: 30 },
   { value: "90d", label: "90 days", days: 90 },

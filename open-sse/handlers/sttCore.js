@@ -151,11 +151,18 @@ async function transcribeAssemblyAI(cfg, file, model, token) {
   return createErrorResult(504, "AssemblyAI timeout after 120s");
 }
 
-// Nvidia NIM: multipart, normalize response
-async function transcribeNvidia(cfg, file, model, token) {
+// Nvidia Riva ASR (NVCF-hosted NIM): multipart file + language, normalize response.
+// Riva requires either `language` or `model`; the hosted NIMs document a BCP-47
+// `language` and derive the model from the per-model function host, so `model` is
+// not sent (the registry id would not match the served model name).
+async function transcribeNvidia(cfg, file, model, token, formData, provider) {
   const fd = new FormData();
   fd.append("file", file, file.name || "audio.wav");
-  fd.append("model", model);
+  const requested = typeof formData?.get === "function" ? formData.get("language") : null;
+  const language = (typeof requested === "string" && requested.trim())
+    || resolveModelDefaultLanguage(provider, model)
+    || "en-US";
+  fd.append("language", language);
   const res = await fetch(cfg.baseUrl, { method: "POST", headers: buildAuthHeaders(cfg, token), body: fd });
   if (!res.ok) return upstreamError(res);
   const data = await res.json();
@@ -328,6 +335,31 @@ function resolveModelTransport(provider, model) {
   return marker || null;
 }
 
+function findRegistrySttModel(provider, model) {
+  const key = PROVIDER_ID_TO_ALIAS[provider] || provider;
+  const models = PROVIDER_MODELS[key] || PROVIDER_MODELS[provider];
+  if (!Array.isArray(models)) return null;
+  const stt = models.filter((m) => m && (m.kind || "llm") === "stt");
+  // /v1/models strips the provider prefix once, so a published id like
+  // "nvidia/parakeet-tdt-0.6b" reaches the handler as "parakeet-tdt-0.6b" while
+  // the registry entry is still keyed "nvidia/parakeet-tdt-0.6b".
+  const candidates = [model, `${provider}/${model}`, `${key}/${model}`];
+  return stt.find((m) => candidates.includes(m.id)) || null;
+}
+
+// Per-model endpoint (registry models[].sttUrl, e.g. each NVIDIA Riva NIM is
+// published on its own NVCF function host). Data-driven like `transport`.
+function resolveModelSttUrl(provider, model) {
+  const url = findRegistrySttModel(provider, model)?.sttUrl;
+  return typeof url === "string" && url.trim() ? url.trim() : null;
+}
+
+// Locale a model card documents for `language` when the caller leaves it blank.
+function resolveModelDefaultLanguage(provider, model) {
+  const lang = findRegistrySttModel(provider, model)?.defaultLanguage;
+  return typeof lang === "string" && lang.trim() ? lang.trim() : null;
+}
+
 /**
  * STT core handler — dispatch by model transport marker, else sttConfig.format.
  * `transport` is the caller-supplied marker override (custom models resolve
@@ -356,7 +388,13 @@ export async function handleSttCore({ provider, model, formData, credentials, st
   // sets it, so cloud providers are untouched. Mirrors the custom embedding
   // providers, which already resolve baseUrl the same way.
   const overrideUrl = credentials?.providerSpecificData?.baseUrl;
-  if (overrideUrl) cfg = { ...cfg, baseUrl: String(overrideUrl).replace(/\/+$/, "") };
+  if (overrideUrl) {
+    cfg = { ...cfg, baseUrl: String(overrideUrl).replace(/\/+$/, "") };
+  } else {
+    // Self-hosted NIM override above wins; otherwise a registry per-model endpoint applies.
+    const modelUrl = resolveModelSttUrl(provider, model);
+    if (modelUrl) cfg = { ...cfg, baseUrl: modelUrl };
+  }
 
   const token = cfg.authType === "none" ? null : (credentials?.apiKey || credentials?.accessToken);
   if (cfg.authType !== "none" && !token) {
@@ -388,7 +426,7 @@ export async function handleSttCore({ provider, model, formData, credentials, st
       }
       case "deepgram":        return await transcribeDeepgram(cfg, file, model, token, formData);
       case "assemblyai":      return await transcribeAssemblyAI(cfg, file, model, token);
-      case "nvidia-asr":      return await transcribeNvidia(cfg, file, model, token);
+      case "nvidia-asr":      return await transcribeNvidia(cfg, file, model, token, formData, provider);
       case "huggingface-asr": return await transcribeHuggingFace(cfg, file, model, token);
       case "gemini-stt":      return await transcribeGemini(cfg, file, model, token, formData);
       case "elevenlabs-stt":  return await transcribeElevenLabs(cfg, file, model, token, formData);

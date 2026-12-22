@@ -504,7 +504,13 @@ export async function buildModelsList(kindFilter, options = {}) {
         const customKind = customModelKindById.get(modelId);
         const metadata = liveMetadataById.get(modelId);
         const liveKind = liveModelKindById.get(modelId) || (metadata?.isChat ? LLM_KIND : null);
-        const kind = customKind || liveKind || staticModelKindById.get(modelId) || inferKindFromUnknownModelId(modelId);
+        // Model ids whose namespace matches the provider alias (e.g. nvidia/nvclip,
+        // nvidia/parakeet-*) were prefix-stripped above, so the static map still
+        // keys them with the alias prefix; retry with the prefixed forms.
+        const staticKind = staticModelKindById.get(modelId)
+          || staticModelKindById.get(`${staticAlias}/${modelId}`)
+          || staticModelKindById.get(`${providerId}/${modelId}`);
+        const kind = customKind || liveKind || staticKind || inferKindFromUnknownModelId(modelId);
         // imageToText custom models stay in the LLM list (vision-capable chat models)
         const allowAsLlm = kind === "imageToText" && kindFilter.includes(LLM_KIND);
         if (!kindFilter.includes(kind) && !allowAsLlm) continue;

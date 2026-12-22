@@ -9,6 +9,7 @@ import nanobanana from "./nanobanana.js";
 import falAi from "./falAi.js";
 import stabilityAi from "./stabilityAi.js";
 import blackForestLabs from "./blackForestLabs.js";
+import nvidia from "./nvidia.js";
 import runwayml from "./runwayml.js";
 import cloudflareAi from "./cloudflareAi.js";
 import antigravity from "./antigravity.js";
@@ -38,6 +39,7 @@ const ADAPTERS = {
   "fal-ai": falAi,
   "stability-ai": stabilityAi,
   "black-forest-labs": blackForestLabs,
+  nvidia,
   runwayml,
   "cloudflare-ai": cloudflareAi,
   "muse-web": museWeb,

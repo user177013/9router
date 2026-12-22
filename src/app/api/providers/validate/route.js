@@ -18,7 +18,8 @@ import { normalizeProviderId } from "@/lib/providerNormalization";
 import { createKimiApiKeyProbe, isKimiApiKeyAccepted } from "open-sse/services/kimi.js";
 
 // Probe a webSearch/webFetch provider using its searchConfig/fetchConfig.
-// Returns true if API key is accepted (status !== 401 && !== 403).
+// Returns { valid, error } for no-auth providers (where "valid" means the
+// endpoint answers), true/false for API-key providers, or null to skip.
 async function probeWebProvider(provider, apiKey) {
   const p = AI_PROVIDERS[provider];
   if (!p) return null;
@@ -28,7 +29,13 @@ async function probeWebProvider(provider, apiKey) {
   if (!isWebOnly) return null;
   const cfg = p.searchConfig || p.fetchConfig;
   if (!cfg) return null;
-  if (cfg.authType === "none") return true; // no-auth (e.g. searxng)
+  if (cfg.authType === "none") {
+    // No key to check, but "valid" still has to mean the endpoint answers
+    // (SearXNG is an external service that can be down or lack format=json).
+    const { probeSearchProvider } = await import("open-sse/handlers/search/health.js");
+    const result = await probeSearchProvider({ providerId: provider, providerConfig: cfg });
+    return { valid: result.ok, error: result.ok ? null : (result.hint || result.message || "Endpoint unreachable") };
+  }
 
   let url = cfg.validateUrl || cfg.baseUrl;
   const headers = { "Content-Type": "application/json" };
@@ -261,6 +268,9 @@ export async function POST(request) {
       // Generic probe for webSearch/webFetch providers (config-driven)
       const webResult = await probeWebProvider(provider, apiKey);
       if (webResult !== null) {
+        if (typeof webResult === "object") {
+          return NextResponse.json({ valid: webResult.valid, error: webResult.error });
+        }
         return NextResponse.json({
           valid: webResult,
           error: webResult ? null : "Invalid API key",

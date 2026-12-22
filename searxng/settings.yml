@@ -1,0 +1,16 @@
+# Minimal SearXNG overrides for the sidecar in docker-compose.yml.
+# Everything not listed here comes from the image defaults.
+use_default_settings: true
+
+search:
+  # 9Router requests /search?format=json. SearXNG only serves formats listed
+  # here, and the image default is html only (which makes JSON calls return 403).
+  formats:
+    - html
+    - json
+
+server:
+  # Overridden by the SEARXNG_SECRET environment variable when set.
+  secret_key: "ultrasecretkey"
+  limiter: false
+  image_proxy: true

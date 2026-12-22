@@ -14,7 +14,7 @@ function getEffectiveStatus(conn) {
   return conn.testStatus === "unavailable" && !isCooldown ? "active" : conn.testStatus;
 }
 
-function ProviderCard({ provider, kind, connections, onToggle }) {
+function ProviderCard({ provider, kind, connections, onToggle, health }) {
   const providerInfo = AI_PROVIDERS[provider.id];
   const isNoAuth = !!providerInfo?.noAuth;
   const providerConns = connections.filter((c) => c.provider === provider.id);
@@ -28,7 +28,17 @@ function ProviderCard({ provider, kind, connections, onToggle }) {
   };
 
   const renderStatus = () => {
-    if (isNoAuth) return <Badge variant="success" size="sm">Ready</Badge>;
+    if (isNoAuth) {
+      // Only providers with a probed endpoint (SearXNG) get a live badge; other
+      // no-auth providers (in-process/remote-free) stay "Ready".
+      if (!health) return <Badge variant="success" size="sm">Ready</Badge>;
+      if (health.ok) return <Badge variant="success" size="sm" dot>Ready</Badge>;
+      return (
+        <span title={health.hint || health.message || "Endpoint unreachable"}>
+          <Badge variant="error" size="sm" dot>Unreachable</Badge>
+        </span>
+      );
+    }
     if (allDisabled) return <Badge variant="default" size="sm">Disabled</Badge>;
     if (total === 0) return <span className="text-xs text-text-muted">No connections</span>;
     return (
@@ -123,7 +133,7 @@ function ComboList({ combos }) {
   );
 }
 
-function Section({ title, icon, kind, providers, connections, combos, onCreateCombo, onToggleProvider }) {
+function Section({ title, icon, kind, providers, connections, combos, onCreateCombo, onToggleProvider, statuses }) {
   return (
     <div>
       {/* Header — title left, Create Combo right */}
@@ -151,7 +161,7 @@ function Section({ title, icon, kind, providers, connections, combos, onCreateCo
       ) : (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
           {providers.map((p) => (
-            <ProviderCard key={p.id} provider={p} kind={kind} connections={connections} onToggle={onToggleProvider} />
+            <ProviderCard key={p.id} provider={p} kind={kind} connections={connections} onToggle={onToggleProvider} health={statuses?.[p.id]} />
           ))}
         </div>
       )}
@@ -163,15 +173,18 @@ export default function WebProvidersPage() {
   const router = useRouter();
   const [connections, setConnections] = useState([]);
   const [combos, setCombos] = useState([]);
+  const [statuses, setStatuses] = useState({});
 
   const fetchAll = async () => {
     try {
-      const [connsRes, combosRes] = await Promise.all([
+      const [connsRes, combosRes, statusRes] = await Promise.all([
         fetch("/api/providers", { cache: "no-store" }),
         fetch("/api/combos", { cache: "no-store" }),
+        fetch("/api/media-providers/web-status", { cache: "no-store" }),
       ]);
       if (connsRes.ok) setConnections((await connsRes.json()).connections || []);
       if (combosRes.ok) setCombos((await combosRes.json()).combos || []);
+      if (statusRes.ok) setStatuses((await statusRes.json()).statuses || {});
     } catch { /* noop */ }
   };
 
@@ -227,6 +240,7 @@ export default function WebProvidersPage() {
         providers={searchProviders} connections={connections} combos={searchCombos}
         onCreateCombo={() => handleCreateCombo("webSearch")}
         onToggleProvider={handleToggleProvider}
+        statuses={statuses}
       />
 
       {/* Divider between sections */}

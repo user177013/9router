@@ -67,6 +67,59 @@ function configuredOrigin(providerConfig) {
   }
 }
 
+// Codes that mean "nothing answered at the configured endpoint" (as opposed to the
+// endpoint replying with an HTTP error). Self-hosted providers (SearXNG) fail this
+// way when their process is down; surfacing it turns a bare "fetch failed" into an
+// actionable message.
+const UNREACHABLE_NETWORK_CODES = new Set([
+  "ECONNREFUSED",
+  "ENOTFOUND",
+  "EAI_AGAIN",
+  "EHOSTUNREACH",
+  "ENETUNREACH",
+]);
+
+// Transport errors that mean the socket died before a response arrived. An
+// idempotent GET (SearXNG) can be replayed once on a new connection, mirroring
+// proxyAwareFetch's stale-keepalive replay for chat traffic.
+const STALE_TRANSPORT_CODES = new Set(["ECONNRESET", "EPIPE", "UND_ERR_SOCKET", "UND_ERR_HEADERS_TIMEOUT"]);
+const STALE_TRANSPORT_SUBSTRINGS = ["other side closed", "socket hang up"];
+
+function isStaleTransportError(err) {
+  if (!err || err.name === "AbortError") return false;
+  const code = err?.cause?.code || err?.code || "";
+  if (STALE_TRANSPORT_CODES.has(code)) return true;
+  const message = `${err.message || ""} ${err.cause?.message || ""}`.toLowerCase();
+  return STALE_TRANSPORT_SUBSTRINGS.some((sub) => message.includes(sub));
+}
+
+function redactSecret(text, token) {
+  if (!token || typeof text !== "string") return text;
+  return text.replaceAll(token, "[redacted]");
+}
+
+// Node's fetch puts the transport reason in `err.cause` (ECONNREFUSED, ENOTFOUND,
+// certificate errors) and leaves `err.message` as the generic "fetch failed".
+function describeNetworkFailure({ providerId, err, url, timeoutMs, token }) {
+  const isTimeout = err?.name === "AbortError";
+  const code = err?.cause?.code || err?.code || null;
+  const base = redactSecret(err?.message || String(err), token);
+  let origin = "";
+  try { origin = new URL(url).origin; } catch { /* keep empty */ }
+
+  let message = `${providerId} ${isTimeout ? "timeout" : "error"}: ${base}`;
+  if (code) message += ` (${code})`;
+  if (isTimeout) {
+    message += ` after ${timeoutMs}ms`;
+  } else if (code && UNREACHABLE_NETWORK_CODES.has(code)) {
+    const target = origin || "the configured endpoint";
+    message += providerId === "searxng"
+      ? ` — is SearXNG running at ${target}? Set SEARXNG_URL for a remote or container instance.`
+      : ` — is the service running at ${target}?`;
+  }
+  return message;
+}
+
 /**
  * Run a single dedicated search provider attempt.
  * @returns {Promise<{success:boolean, status?:number, error?:string, data?:object}>}
@@ -104,25 +157,44 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
   // Timeout = min(provider timeout, remaining global)
   const remaining = GLOBAL_TIMEOUT_MS - (Date.now() - globalStartTime);
   const timeout = Math.min(providerConfig.timeoutMs || 10000, Math.max(remaining, 1000));
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
+  // GET searches are idempotent, so a transport failure (stale pooled socket)
+  // gets one replay. POST bodies that may create state keep a single attempt.
+  const maxAttempts = (init.method || "GET").toUpperCase() === "GET" ? 2 : 1;
 
   log?.info?.("SEARCH", `${provider.id} | "${params.query.slice(0, 80)}" | type=${params.searchType}`);
 
   try {
-    // The provider's own endpoint is admin-configured and may be internal
-    // (self-hosted SearXNG on loopback / a private Docker network). Client
-    // overrides and every redirect still go through the SSRF guard.
-    const resp = await fetchPublic(url, { ...init, headers: sanitizeHeaders(init.headers), signal: controller.signal }, {
-      trustedOrigins: configuredOrigin(providerConfig),
-      maxRedirects: providerConfig.maxRedirects,
-    });
-    clearTimeout(timer);
+    let resp;
+    for (let attempt = 0; ; attempt++) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), timeout);
+      try {
+        // The provider's own endpoint is admin-configured and may be internal
+        // (self-hosted SearXNG on loopback / a private Docker network). Client
+        // overrides and every redirect still go through the SSRF guard.
+        resp = await fetchPublic(url, { ...init, headers: sanitizeHeaders(init.headers), signal: controller.signal }, {
+          trustedOrigins: configuredOrigin(providerConfig),
+          maxRedirects: providerConfig.maxRedirects,
+        });
+        clearTimeout(timer);
+        break;
+      } catch (err) {
+        clearTimeout(timer);
+        const canRetry = attempt + 1 < maxAttempts && !controller.signal.aborted && isStaleTransportError(err);
+        if (!canRetry) throw err;
+        log?.warn?.("SEARCH", `${provider.id} stale connection (${err?.cause?.code || err?.message}), retrying once`);
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
+    }
     if (!resp.ok) {
       const errText = await resp.text().catch(() => "");
       const detail = (token ? errText.replaceAll(token, "[redacted]") : errText).slice(0, 200);
       log?.error?.("SEARCH", `${provider.id} ${resp.status}: ${detail}`);
-      return { success: false, status: resp.status, error: `${provider.id} returned ${resp.status}: ${detail}` };
+      let error = `${provider.id} returned ${resp.status}: ${detail}`;
+      if (provider.id === "searxng" && resp.status === 403) {
+        error += ' — enable "json" under search.formats in SearXNG settings.yml';
+      }
+      return { success: false, status: resp.status, error };
     }
     const data = await resp.json();
     const normalized = normalizeSearchResponse(provider.id, data, params.query, params.searchType);
@@ -153,11 +225,9 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
       }
     };
   } catch (err) {
-    clearTimeout(timer);
-    const isTimeout = err.name === "AbortError";
+    const isTimeout = err?.name === "AbortError";
     const status = isTimeout ? 504 : 502;
-    const detail = token ? err.message.replaceAll(token, "[redacted]") : err.message;
-    const error = `${provider.id} ${isTimeout ? "timeout" : "error"}: ${detail}`;
+    const error = describeNetworkFailure({ providerId: provider.id, err, url, timeoutMs: timeout, token });
     log?.error?.("SEARCH", error);
     return { success: false, status, error };
   }

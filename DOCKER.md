@@ -111,6 +111,37 @@ In the dashboard, open `Endpoint` → `Token Saver` → `Headroom`, confirm the 
 
 If Headroom runs on the Docker host instead of as a sidecar, use `http://host.docker.internal:8787` on macOS/Windows. On Linux, add `--add-host=host.docker.internal:host-gateway` or the equivalent compose `extra_hosts` entry.
 
+## Optional SearXNG sidecar
+
+The 9Router image does not bundle SearXNG. To use its web-search provider in Docker, run SearXNG as a separate service and point `SEARXNG_URL` at it. SearXNG only serves JSON when `json` is listed under `search.formats` in `settings.yml` (the image default is `html` only), and the container must restart when it dies because 9Router does not supervise it:
+
+```yaml
+services:
+  9router:
+    environment:
+      SEARXNG_URL: http://searxng:8080/search
+    depends_on:
+      - searxng
+
+  searxng:
+    image: searxng/searxng:latest
+    restart: unless-stopped
+    environment:
+      SEARXNG_SECRET: change-me
+    volumes:
+      - ./searxng:/etc/searxng
+```
+
+`searxng/settings.yml` needs at least:
+
+```yaml
+use_default_settings: true
+search:
+  formats: [html, json]
+```
+
+The repository's `docker-compose.yml` already includes this sidecar and mounts [`searxng/settings.yml`](searxng/settings.yml), with the service reachable at `http://localhost:8888/search` from the host as well. The dashboard's SearXNG page shows the live reachability and reports `json_disabled` / `unreachable` instead of a static "Ready".
+
 ## Update to latest
 
 ```bash

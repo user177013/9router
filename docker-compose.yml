@@ -15,8 +15,10 @@ services:
       HOSTNAME: "0.0.0.0"
       NODE_ENV: production
       HEADROOM_URL: http://headroom:8787
+      SEARXNG_URL: http://searxng:8080/search
     depends_on:
       - headroom
+      - searxng
 
   headroom:
     image: ghcr.io/chopratejas/headroom:latest
@@ -25,6 +27,29 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
 
+  searxng:
+    image: searxng/searxng:latest
+    container_name: searxng
+    # 9Router does not supervise SearXNG; Docker restarts it when it dies.
+    restart: unless-stopped
+    ports:
+      # Loopback only for a host-run 9Router; compose services use searxng:8080.
+      - "127.0.0.1:8888:8080"
+    environment:
+      # Overrides server.secret_key in searxng/settings.yml. Change it before
+      # exposing the instance beyond localhost.
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-9router-local-searxng-secret}
+    volumes:
+      - ./searxng:/etc/searxng
+      - searxng-cache:/var/cache/searxng
+    healthcheck:
+      test: ["CMD", "wget", "--spider", "--quiet", "http://127.0.0.1:8080/healthz"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
 volumes:
   9router-data:
     name: 9router-data
+  searxng-cache:

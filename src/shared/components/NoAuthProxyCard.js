@@ -5,6 +5,7 @@ import PropTypes from "prop-types";
 import Card from "./Card";
 import Select from "./Select";
 import Badge from "./Badge";
+import Button from "./Button";
 
 const NONE_PROXY_POOL_VALUE = "__none__";
 const STRATEGIES = [
@@ -19,6 +20,30 @@ export default function NoAuthProxyCard({ providerId }) {
   const [rotateStrategy, setRotateStrategy] = useState("none");
   const [saving, setSaving] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
+  const [health, setHealth] = useState(null);
+  const [checking, setChecking] = useState(true);
+
+  // Live reachability for providers with an external endpoint (SearXNG).
+  // "No authentication required" says nothing about whether the service is up.
+  const checkHealth = useCallback(async (force = false) => {
+    setChecking(true);
+    try {
+      const url = `/api/media-providers/web-status?provider=${encodeURIComponent(providerId)}`;
+      const res = await fetch(url, { method: force ? "POST" : "GET", cache: "no-store" });
+      if (res.ok) {
+        const data = await res.json();
+        setHealth(data.statuses?.[providerId] || null);
+      }
+    } catch {
+      /* keep previous status */
+    } finally {
+      setChecking(false);
+    }
+  }, [providerId]);
+
+  useEffect(() => {
+    checkHealth(false);
+  }, [checkHealth]);
 
   useEffect(() => {
     let cancelled = false;
@@ -76,18 +101,50 @@ export default function NoAuthProxyCard({ providerId }) {
   const canRotate = proxyPools.length >= 2;
   const isRotation = rotateStrategy !== "none";
 
+  const reachable = health?.ok === true;
+  const unreachable = health && !health.ok;
+
   return (
     <Card>
       <div className="flex items-center gap-3 mb-4">
-        <div className="inline-flex items-center justify-center w-10 h-10 rounded-full bg-green-500/10 text-green-500">
-          <span className="material-symbols-outlined text-[20px]">lock_open</span>
+        <div className={`inline-flex items-center justify-center w-10 h-10 rounded-full ${unreachable ? "bg-red-500/10 text-red-500" : "bg-green-500/10 text-green-500"}`}>
+          <span className="material-symbols-outlined text-[20px]">{unreachable ? "link_off" : "lock_open"}</span>
         </div>
         <div className="flex-1">
-          <p className="text-sm font-medium">No authentication required</p>
-          <p className="text-xs text-text-muted">This provider is ready to use. Optionally route requests through a proxy pool to bypass IP-based limits.</p>
+          <div className="flex items-center gap-2">
+            <p className="text-sm font-medium">No authentication required</p>
+            {checking && !health && <Badge variant="default" size="sm">Checking…</Badge>}
+            {reachable && <Badge variant="success" size="sm" dot>Reachable</Badge>}
+            {unreachable && <Badge variant="error" size="sm" dot>Unreachable</Badge>}
+          </div>
+          <p className="text-xs text-text-muted">
+            {unreachable
+              ? (health.hint || health.message || "The configured endpoint did not answer.")
+              : "Optionally route requests through a proxy pool to bypass IP-based limits."}
+          </p>
         </div>
-        {savedFlash && <Badge variant="success" size="sm">Saved</Badge>}
+        <div className="flex items-center gap-2">
+          {savedFlash && <Badge variant="success" size="sm">Saved</Badge>}
+          {health && (
+            <Button size="xs" variant="secondary" icon="refresh" onClick={() => checkHealth(true)} loading={checking}>
+              Recheck
+            </Button>
+          )}
+        </div>
       </div>
+      {unreachable && health.code && (
+        <p className="text-xs text-text-muted mb-3 font-mono">Error: {health.code}</p>
+      )}
+      {unreachable && health.error === "json_disabled" && (
+        <p className="text-xs text-text-muted mb-3">
+          Add <code className="font-mono">json</code> under <code className="font-mono">search.formats</code> in the SearXNG <code className="font-mono">settings.yml</code>, then restart SearXNG.
+        </p>
+      )}
+      {unreachable && providerId === "searxng" && health.error !== "json_disabled" && (
+        <p className="text-xs text-text-muted mb-3">
+          SearXNG is an external service; 9Router does not start or restart it. Run it with a restart policy (e.g. <code className="font-mono">docker run -d --restart unless-stopped -p 8888:8080 searxng/searxng</code>) or point <code className="font-mono">SEARXNG_URL</code> at a running instance.
+        </p>
+      )}
 
       <Select
         label="Proxy Pool"

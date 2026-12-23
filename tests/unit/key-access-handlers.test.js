@@ -1,13 +1,14 @@
 // Per-API-key access control: every /v1 handler type is wired to the gate, the
 // gate runs before any credential lookup, and a restricted key calling an allowed
 // combo keeps combo failover (real combo.js).
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
 const fx = vi.hoisted(() => ({
   combos: [
     { id: "c1", name: "Main", models: ["openai/model-a", "openai/model-b"] },
   ],
   keys: {},
+  connections: [],
 }));
 const mocks = vi.hoisted(() => ({
   getProviderCredentials: vi.fn(),
@@ -20,9 +21,14 @@ vi.mock("@/lib/localDb", () => ({
   getComboByName: async (name) => fx.combos.find((c) => c.name === name) || null,
   getProviderNodes: async () => [],
   getCombos: async () => fx.combos,
-  getProviderConnections: async () => [],
+  getProviderConnections: async () => fx.connections,
   getProviderConnectionById: async () => null,
   getCustomModels: async () => [],
+}));
+vi.mock("@/lib/db/repos/connectionsRepo.js", async (importOriginal) => ({
+  ...(await importOriginal()),
+  getProviderConnections: async () => fx.connections,
+  readProviderCatalogs: async () => new Map(),
 }));
 vi.mock("@/lib/disabledModelsDb", () => ({ getDisabledModels: async () => ({}) }));
 vi.mock("@/lib/db/repos/combosRepo.js", () => ({ getCombos: async () => fx.combos }));
@@ -74,6 +80,7 @@ const post = (path, body, k, extra = {}) => new Request(`http://localhost${path}
 
 beforeEach(() => {
   vi.clearAllMocks();
+  fx.connections = [];
   fx.keys = {
     "sk-open": { id: "o", name: "open", isActive: true, access: { restricted: false, allow: [] } },
     "sk-combo": { id: "c", name: "combo", isActive: true, access: { restricted: true, allow: ["Main"] } },
@@ -208,6 +215,18 @@ describe("video: a body without a readable model is denied for restricted keys",
 });
 
 describe("/v1/models routes filter by key", () => {
+  // /v1/models advertises only active connections plus no-auth free providers,
+  // so the list needs an active provider to expose openai/* entries. Scoped to
+  // this describe so the chat/handler tests keep their empty connection list.
+  beforeEach(() => {
+    fx.connections = [{
+      id: "conn-openai", provider: "openai", authType: "apikey",
+      apiKey: "sk-test", isActive: true, providerSpecificData: {},
+    }];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(null, { status: 404 })));
+  });
+  afterEach(() => vi.unstubAllGlobals());
+
   const list = async (k) => (await (await modelsRoute.GET(new Request("http://localhost/v1/models", { headers: auth(k) }))).json()).data.map((m) => m.id);
 
   it("unrestricted sees the full catalog; restricted keys see only their entries", async () => {

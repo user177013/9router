@@ -7,13 +7,24 @@ import agnes from "../../open-sse/providers/registry/agnes.js";
 // passthroughModels still accepts anything the account actually has.
 
 describe("agnes registry model seeds", () => {
-  it("declares the four 2.5/3.0 models", () => {
+  it("declares the four 2.5/3.0 chat models plus the System One seed", () => {
     expect(agnes.models.map((m) => m.id)).toEqual([
       "agnes-2.5-flash",
       "agnes-2.5-pro",
       "agnes-2.5-pro-beta",
       "agnes-3.0-flash",
+      "agnes-sys1-1.0",
     ]);
+  });
+
+  it("routes agnes-sys1-1.0 through the System One lane", () => {
+    expect(agnes.models.find((m) => m.id === "agnes-sys1-1.0")?.kind).toBe("systemone");
+    expect(agnes.serviceKinds).toEqual(["llm", "systemone"]);
+    expect(agnes.systemoneConfig).toEqual({
+      baseUrl: "https://apihub.agnes-ai.com/v1/systemone",
+      authType: "apikey",
+      authHeader: "bearer",
+    });
   });
 
   it("gives every model a display name", () => {

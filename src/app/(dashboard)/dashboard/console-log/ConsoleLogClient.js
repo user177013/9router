@@ -6,12 +6,18 @@ import { cn } from "@/shared/utils/cn";
 import { CONSOLE_LOG_CONFIG } from "@/shared/constants/config";
 import { topmostAnchor, isPinnedToBottom } from "@/shared/utils/scrollFollow";
 
-const LOG_LEVEL_COLORS = {
-  LOG: "text-green-600 dark:text-green-400",
-  INFO: "text-blue-700 dark:text-blue-400",
-  WARN: "text-amber-700 dark:text-amber-400",
-  ERROR: "text-red-700 dark:text-red-400",
-  DEBUG: "text-purple-700 dark:text-purple-400",
+const GREEN = "text-[#23D18B]";
+const YELLOW = "text-[#E5E510]";
+const RED = "text-[#F87171]";
+const MAGENTA = "text-[#D9A9EC]";
+const MUTED = "text-[#9CA3AF]";
+
+const LEVEL_COLORS = {
+  log: GREEN,
+  info: GREEN,
+  warn: YELLOW,
+  error: RED,
+  debug: MAGENTA,
 };
 
 // Filter toggles, ordered by severity. `dot` reuses the level color so the
@@ -45,10 +51,30 @@ function normalizeFilters(value) {
   };
 }
 
-// Buckets a line by level from its marker emoji (or [LEVEL] tag). Error and
-// response-failure markers are checked first so a line carrying two markers
-// lands in the more severe bucket; anything unrecognized is informational.
-function classifyLine(line) {
+const CONTEXT_COLOR = "text-[#7FB4CA]";
+
+// "[12:34:56] " | symbols before the tag | "[CONTEXT]" | message
+const LINE_RE = /^(\[\d{1,2}:\d{2}:\d{2}\]\s*)?(?:([^\w[\]]*)(\[[A-Za-z][^\]\n]*\]))?([\s\S]*)$/;
+
+function renderEntry({ line, level }) {
+  const [, time, symbol, context, message] = line.match(LINE_RE);
+  return (
+    <span className={LEVEL_COLORS[level] || LEVEL_COLORS.log}>
+      {time && <span className={MUTED}>{time}</span>}
+      {symbol}
+      {context && <span className={CONTEXT_COLOR}>{context}</span>}
+      {message}
+    </span>
+  );
+}
+
+// Buckets an entry by severity: explicit console level first (warn/error/debug),
+// then marker emoji or [LEVEL] tags in the text, else informational.
+function classifyEntry(entry) {
+  const line = entry?.line ?? "";
+  if (entry?.level === "error") return "error";
+  if (entry?.level === "warn") return "warning";
+  if (entry?.level === "debug") return "debug";
   if (line.includes("❌") || line.includes("💥") || /\[ERROR\]/i.test(line)) return "error";
   if (line.includes("⚠️") || /\[WARN(ING)?\]/i.test(line)) return "warning";
   if (line.includes("🔍") || /\[DEBUG\]/i.test(line)) return "debug";
@@ -62,8 +88,9 @@ function classifyLine(line) {
 // token. WARN/ERROR token lines (spent single-use refresh tokens, re-auth
 // required, refresh HTTP failures) are actionable and stay visible regardless,
 // so quieting the noise never loses the useful signal.
-function isTokenSpam(line) {
-  return classifyLine(line) === "info" && /\btoken|_token/i.test(line);
+function isTokenSpam(entry) {
+  const line = entry?.line ?? "";
+  return classifyEntry(entry) === "info" && /\btoken|_token/i.test(line);
 }
 
 // Combo requests emit the same patterned info lines on every call: an entry
@@ -72,8 +99,9 @@ function isTokenSpam(line) {
 // [FUSION] panel lines for fusion combos. Like token refresh, these carry no
 // new signal on success, so the "Combo" toggle hides exactly these info-level
 // lines. WARN/ERROR combo lines (fallback, all models failed) stay visible.
-function isComboSpam(line) {
-  return classifyLine(line) === "info" && (/\[(COMBO|FUSION)\]/i.test(line) || /\bCombo\s+"/.test(line));
+function isComboSpam(entry) {
+  const line = entry?.line ?? "";
+  return classifyEntry(entry) === "info" && (/\[(COMBO|FUSION)\]/i.test(line) || /\bCombo\s+"/.test(line));
 }
 
 // Monotonic, stable line id. Module-scoped so ids never collide within a
@@ -82,11 +110,12 @@ function isComboSpam(line) {
 // drift a line per entry while the reader was copying.
 let nextLogId = 1;
 
-function colorLine(line) {
-  const match = line.match(/\[(\w+)\]/g);
-  const levelTag = match ? match[1]?.replace(/\[|\]/g, "") : null;
-  const color = LOG_LEVEL_COLORS[levelTag] || "text-green-600 dark:text-green-400";
-  return <span className={color}>{line}</span>;
+function normalizeEntry(entry) {
+  if (typeof entry === "string") return { line: entry, level: "log" };
+  return {
+    line: typeof entry?.line === "string" ? entry.line : "",
+    level: typeof entry?.level === "string" ? entry.level : "log",
+  };
 }
 
 /**
@@ -196,9 +225,9 @@ export default function ConsoleLogClient() {
     if (!Array.isArray(lines) || lines.length === 0) return;
     const ids = idsRef.current.slice();
     const map = { ...mapRef.current };
-    for (const text of lines) {
+    for (const raw of lines) {
       const id = nextLogId++;
-      map[id] = text;
+      map[id] = normalizeEntry(raw);
       ids.push(id);
     }
     const cap = CONSOLE_LOG_CONFIG.maxLines;
@@ -226,10 +255,10 @@ export default function ConsoleLogClient() {
   const shownIds = useMemo(
     () =>
       logIds.filter((id) => {
-        const line = logMap[id] ?? "";
-        if (!activeLevels[classifyLine(line)]) return false;
-        if (!showTokenRefresh && isTokenSpam(line)) return false;
-        if (!showCombo && isComboSpam(line)) return false;
+        const entry = logMap[id] ?? { line: "", level: "log" };
+        if (!activeLevels[classifyEntry(entry)]) return false;
+        if (!showTokenRefresh && isTokenSpam(entry)) return false;
+        if (!showCombo && isComboSpam(entry)) return false;
         return true;
       }),
     [logIds, logMap, activeLevels, showTokenRefresh, showCombo]
@@ -388,18 +417,20 @@ export default function ConsoleLogClient() {
         </div>
         <div
           ref={logRef}
+          role="log"
+          aria-live="polite"
           onScroll={handleScroll}
-          className="relative bg-black rounded-b-lg p-4 text-xs font-mono h-[calc(100vh-220px)] overflow-y-auto"
+          className="relative bg-[#38383A] rounded-b-[14px] p-4 text-xs font-mono h-[calc(100dvh-14rem)] min-h-[280px] overflow-y-auto"
         >
           {shownIds.length === 0 ? (
-            <span className="text-text-muted">
+            <span className={MUTED}>
               {logIds.length === 0 ? "No console logs yet." : "No logs match the active filters."}
             </span>
           ) : (
             <div className="space-y-0.5">
               {shownIds.map((id) => (
                 <div key={id} data-log-id={id}>
-                  {colorLine(logMap[id] ?? "")}
+                  {renderEntry(logMap[id] ?? { line: "", level: "log" })}
                 </div>
               ))}
             </div>

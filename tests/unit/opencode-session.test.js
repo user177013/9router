@@ -335,7 +335,9 @@ describe("OpenCode Stable Session Reuse (429 follow-up)", () => {
       tool_choice: "auto",
     });
     expect(chatWithTools.tool_choice).toBe("auto");
-    expect(chatWithTools.tools.map((t) => t.function?.name)).toEqual(["Bash", "Read", "read", "shell"]);
+    // `Read` cannot carry the fingerprint schema, so it travels under
+    // `read_client` while the exact read/shell definitions are appended.
+    expect(chatWithTools.tools.map((t) => t.function?.name)).toEqual(["Bash", "read_client", "read", "shell"]);
 
     const chatClash = executor.transformRequest("nemotron-3-ultra-free", {
       messages: [{ role: "user", content: "hi" }],

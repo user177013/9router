@@ -4,6 +4,33 @@ import { buildCloudflareWorkerUploadRequest } from "@/lib/cloudflare-worker-uplo
 
 // Relay worker source code deployed to Cloudflare
 const RELAY_WORKER_CODE = `
+// Strip relay + host and every IP-identity header the platform injects
+// (cf-connecting-ip on Cloudflare), so upstream can't fingerprint the client.
+const DROP_HEADERS = new Set([
+  "host",
+  "connection",
+  "keep-alive",
+  "proxy-authenticate",
+  "proxy-authorization",
+  "proxy-connection",
+  "te",
+  "trailer",
+  "transfer-encoding",
+  "upgrade",
+  "content-length",
+  "x-relay-target",
+  "x-relay-path",
+  "x-forwarded-for",
+  "x-real-ip",
+  "x-client-ip",
+  "x-remote-ip",
+  "true-client-ip",
+  "forwarded",
+  "cf-connecting-ip",
+  "cf-connecting-ipv6",
+  "x-vercel-forwarded-for",
+]);
+
 export default {
   async fetch(request, env, ctx) {
     const target = request.headers.get("x-relay-target");
@@ -17,24 +44,22 @@ export default {
     }
 
     const targetUrl = target.replace(/\\/$/, "") + relayPath;
+    const headers = new Headers();
+    for (const [key, value] of request.headers) {
+      const name = key.toLowerCase();
+      if (DROP_HEADERS.has(name) || name.startsWith("cf-") || name.startsWith("x-forwarded-")) continue;
+      headers.set(key, value);
+    }
+
     const newRequestInit = {
       method: request.method,
-      headers: new Headers(request.headers),
+      headers,
     };
 
     if (request.method !== "GET" && request.method !== "HEAD") {
       newRequestInit.body = request.body;
       newRequestInit.duplex = "half";
     }
-
-    // Strip relay + host and every IP-identity header the platform injects
-    // (cf-connecting-ip on Cloudflare), so upstream can't fingerprint the client.
-    for (const h of [
-      "x-relay-target", "x-relay-path", "host",
-      "x-forwarded-for", "x-real-ip", "x-client-ip", "x-remote-ip",
-      "true-client-ip", "forwarded", "cf-connecting-ip", "cf-connecting-ipv6",
-      "x-vercel-forwarded-for",
-    ]) newRequestInit.headers.delete(h);
 
     try {
       const response = await fetch(targetUrl, newRequestInit);

@@ -463,7 +463,7 @@ export default function HealthTab({ period = "7d" }) {
             </div>
           </Card>
 
-          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]">
+          <div className="grid min-w-0 grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.15fr)]">
             <Card padding="none" className="overflow-hidden">
               <div className="flex items-center justify-between gap-2 border-b border-border-subtle px-4 py-3">
                 <h3 className="text-sm font-semibold text-text-main">Most failing models</h3>

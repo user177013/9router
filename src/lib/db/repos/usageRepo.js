@@ -385,7 +385,7 @@ function loadDaysInRange(adapter, maxDays) {
 }
 
 // Match the dashboard's local calendar days, except for the rolling 24h window.
-function usageStart(period) {
+export function usageStart(period) {
   if (period === "all") return "";
   if (period === "24h") return new Date(Date.now() - PERIOD_MS["24h"]).toISOString();
   const days = { today: 1, "7d": 7, "30d": 30, "60d": 60 }[period];

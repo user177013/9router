@@ -22,8 +22,6 @@ beforeAll(async () => {
   vi.resetModules();
   db = await import("@/lib/db/index.js");
   await db.initDb();
-  // 3fab15ae moved the switch back to enableObservability (default false); the old
-  // enableObservability2 key is ignored, which left request details disabled here.
   await db.updateSettings({ enableObservability: true, observabilityBatchSize: 1 });
 
   const { getAdapter } = await import("@/lib/db/driver.js");
@@ -31,6 +29,8 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  // Release the DB file handle first; Windows refuses to delete an open file.
+  adapter?.close?.();
   if (tempDir) fs.rmSync(tempDir, { recursive: true, force: true });
   if (originalDataDir === undefined) delete process.env.DATA_DIR;
   else process.env.DATA_DIR = originalDataDir;

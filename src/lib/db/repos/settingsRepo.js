@@ -39,8 +39,12 @@ const DEFAULT_SETTINGS = {
   samlLoginLabel: "Sign in with SAML SSO",
   samlAttributeEmail: "email",
   samlAttributeName: "name",
-  enableObservability: false,
-  observabilityMaxRecords: 1000,
+  // Request details power the Usage → Health view; keep recording on unless an
+  // operator explicitly opts out (UI toggle or OBSERVABILITY_ENABLED=false).
+  enableObservability: true,
+  // ~4.6 KB/row all-in (measured: 1k rows ≈ 4.5 MB with indexes), so 10k ≈ 45 MB
+  // and buys roughly a week of history at typical gateway traffic.
+  observabilityMaxRecords: 10000,
   observabilityBatchSize: 20,
   observabilityFlushIntervalMs: 5000,
   observabilityMaxJsonSize: 5,

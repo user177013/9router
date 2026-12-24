@@ -1,8 +1,10 @@
 import { getAdapter } from "../driver.js";
 import { redactReasoning } from "../../../../open-sse/utils/requestLogger.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
+import { aggregateRequestHealth } from "@/shared/utils/healthStats.js";
+import { usageStart } from "./usageRepo.js";
 
-const DEFAULT_MAX_RECORDS = 200;
+const DEFAULT_MAX_RECORDS = 10000;
 const DEFAULT_BATCH_SIZE = 20;
 const DEFAULT_FLUSH_INTERVAL_MS = 5000;
 const DEFAULT_MAX_JSON_SIZE = 5 * 1024;
@@ -16,27 +18,16 @@ async function getObservabilityConfig() {
   try {
     const { getSettings } = await import("./settingsRepo.js");
     const settings = await getSettings();
-    const envRequestLogs = process.env.ENABLE_REQUEST_LOGS;
-    if (envRequestLogs !== undefined) {
-      const enabled = envRequestLogs.toLowerCase() === "true";
-      cachedConfig = {
-        enabled,
-        maxRecords: settings.observabilityMaxRecords || parseInt(process.env.OBSERVABILITY_MAX_RECORDS || String(DEFAULT_MAX_RECORDS), 10),
-        batchSize: settings.observabilityBatchSize || parseInt(process.env.OBSERVABILITY_BATCH_SIZE || String(DEFAULT_BATCH_SIZE), 10),
-        flushIntervalMs: settings.observabilityFlushIntervalMs || parseInt(process.env.OBSERVABILITY_FLUSH_INTERVAL_MS || String(DEFAULT_FLUSH_INTERVAL_MS), 10),
-        maxJsonSize: (settings.observabilityMaxJsonSize || parseInt(process.env.OBSERVABILITY_MAX_JSON_SIZE || "5", 10)) * 1024,
-      };
-      cachedConfigTs = Date.now();
-      return cachedConfig;
-    }
-    const envFallback = process.env.OBSERVABILITY_ENABLED !== "false";
-    const uiFlag = typeof settings.enableObservability === "boolean";
-    const enabled = uiFlag
+    // OBSERVABILITY_ENABLED=false is a deployment-level kill switch for
+    // privacy-sensitive installs. ENABLE_REQUEST_LOGS is unrelated (raw file
+    // logs) and must not silently disable DB recording via .env.example.
+    const envKillSwitch = process.env.OBSERVABILITY_ENABLED === "false";
+    const settingsFlag = typeof settings.enableObservability === "boolean"
       ? settings.enableObservability
-      : envFallback;
+      : true;
 
     cachedConfig = {
-      enabled,
+      enabled: envKillSwitch ? false : settingsFlag,
       maxRecords: settings.observabilityMaxRecords || parseInt(process.env.OBSERVABILITY_MAX_RECORDS || String(DEFAULT_MAX_RECORDS), 10),
       batchSize: settings.observabilityBatchSize || parseInt(process.env.OBSERVABILITY_BATCH_SIZE || String(DEFAULT_BATCH_SIZE), 10),
       flushIntervalMs: settings.observabilityFlushIntervalMs || parseInt(process.env.OBSERVABILITY_FLUSH_INTERVAL_MS || String(DEFAULT_FLUSH_INTERVAL_MS), 10),
@@ -196,6 +187,94 @@ export async function getRequestDetails(filter = {}) {
     details,
     pagination: { page, pageSize, totalItems, totalPages, hasNext: page < totalPages, hasPrev: page > 1 },
   };
+}
+
+/**
+ * Whether request-detail recording is currently active and its retention cap.
+ * Postconditions: reflects the same cached config the write path uses, so the
+ * dashboard can explain an empty health view instead of rendering "100% healthy".
+ */
+export async function getObservabilityStatus() {
+  const config = await getObservabilityConfig();
+  return {
+    enabled: config.enabled,
+    maxRecords: config.maxRecords,
+    batchSize: config.batchSize,
+    flushIntervalMs: config.flushIntervalMs,
+    envKillSwitch: process.env.OBSERVABILITY_ENABLED === "false",
+  };
+}
+
+/**
+ * Aggregate request health for the Usage → Health view.
+ *
+ * Preconditions: period is one of the dashboard periods ("today", "24h", "7d",
+ *   "30d", "60d", "all"); provider/model filters are optional exact matches.
+ * Postconditions: returns aggregateRequestHealth() output over the retained,
+ *   non-WARP requestDetails rows, with a window describing the honest coverage
+ *   actually available (records are count-capped, not time-capped).
+ * @param {{period?: string, provider?: string|null, model?: string|null}} [options]
+ */
+export async function getRequestHealth({ period = "7d", provider = null, model = null } = {}) {
+  const db = await getAdapter();
+  const config = await getObservabilityConfig();
+  const maxRecords = config.maxRecords || DEFAULT_MAX_RECORDS;
+  const periodStart = usageStart(period) || null;
+
+  // Overall retained window (unfiltered) so the UI can state coverage even when
+  // a provider/model filter narrows the rows below.
+  const baseWhere = "provider IS NOT NULL AND provider != 'warp'";
+  const windowRow = db.get(
+    `SELECT MIN(timestamp) AS minTs, MAX(timestamp) AS maxTs, COUNT(*) AS count FROM requestDetails WHERE ${baseWhere}`
+  );
+
+  const conds = [baseWhere];
+  const params = [];
+  if (provider) { conds.push("provider = ?"); params.push(provider); }
+  if (model) { conds.push("model = ?"); params.push(model); }
+  if (periodStart) { conds.push("timestamp >= ?"); params.push(periodStart); }
+  const where = conds.join(" AND ");
+
+  const inPeriodRow = db.get(`SELECT COUNT(*) AS count FROM requestDetails WHERE ${where}`, params);
+  const inPeriod = inPeriodRow ? inPeriodRow.count : 0;
+
+  // Cap the scan at the retention limit; the table is pruned to the same cap on
+  // flush, so exceeding it means the cap was lowered while rows were still pending.
+  const rows = db.all(
+    `SELECT timestamp, provider, model, status,
+            CASE WHEN json_valid(data) THEN json_extract(data, '$.response.status') ELSE NULL END AS statusCode,
+            CASE WHEN json_valid(data) THEN json_extract(data, '$.response.error') ELSE NULL END AS errorText,
+            CASE WHEN json_valid(data) THEN json_extract(data, '$.latency.total') ELSE NULL END AS latencyMs
+     FROM requestDetails
+     WHERE ${where}
+     ORDER BY timestamp DESC
+     LIMIT ?`,
+    [...params, maxRecords + 1]
+  );
+  const scanLimitHit = rows.length > maxRecords;
+  const scanned = scanLimitHit ? rows.slice(0, maxRecords) : rows;
+
+  const health = aggregateRequestHealth(scanned, {
+    period,
+    window: {
+      from: windowRow?.minTs || null,
+      to: windowRow?.maxTs || null,
+      count: windowRow?.count || 0,
+      capped: (windowRow?.count || 0) >= maxRecords,
+      maxRecords,
+      periodStart,
+      inPeriod,
+      scanned: scanned.length,
+      scanLimitHit,
+    },
+    recording: {
+      enabled: config.enabled,
+      maxRecords,
+      envKillSwitch: process.env.OBSERVABILITY_ENABLED === "false",
+    },
+  });
+
+  return health;
 }
 
 export async function getDistinctProviders() {

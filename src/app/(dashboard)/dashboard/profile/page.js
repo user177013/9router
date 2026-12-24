@@ -1607,7 +1607,7 @@ export default function ProfilePage() {
             <div className="flex-1 min-w-0">
               <p className="font-medium text-sm sm:text-base">Enable Observability</p>
               <p className="text-xs sm:text-sm text-text-muted">
-                Record request details for inspection in the logs view
+                Record request details for the Health tab and the request-details log (rolling window, capped)
               </p>
             </div>
             <Toggle

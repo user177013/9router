@@ -124,6 +124,33 @@ const createOpenAIModelsConfig = (url) => ({
   parseResponse: parseOpenAIStyleModels
 });
 
+const OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
+// Decision (System One) models live in their own listing. The unfiltered
+// /models response carries no row whose output_modalities includes "decisions",
+// so a single fetch can never surface them.
+const OPENROUTER_DECISIONS_URL = `${OPENROUTER_MODELS_URL}?output_modalities=decisions`;
+
+async function resolveOpenRouterModels(connection) {
+  const token = connection.apiKey || connection.accessToken;
+  const headers = { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) };
+  const [chat, decisions] = await Promise.allSettled([
+    fetchCatalog(connection, OPENROUTER_MODELS_URL, { method: "GET", headers }),
+    fetchCatalog(connection, OPENROUTER_DECISIONS_URL, { method: "GET", headers }),
+  ]);
+  // Chat discovery keeps the old single-fetch failure contract: a rejected chat
+  // request fails the sync, while a rejected or non-2xx decisions request is
+  // best effort and must never take chat discovery down with it.
+  if (chat.status === "rejected") throw chat.reason;
+  if (!chat.value.ok) {
+    return { error: `Failed to fetch models: ${chat.value.status}`, status: chat.value.status };
+  }
+  const models = parseOpenAIStyleModels(await chat.value.json());
+  if (decisions.status === "fulfilled" && decisions.value.ok) {
+    models.push(...parseOpenAIStyleModels(await decisions.value.json()));
+  }
+  return { models };
+}
+
 const getStaticProviderModels = (providerId) =>
   getModelsByProviderId(providerId).map((model) => ({
     ...model,
@@ -320,7 +347,7 @@ const PROVIDER_MODELS_CONFIG = {
     })) ?? { models: [], warning: "Copilot returned no models." },
   },
   openai: createOpenAIModelsConfig("https://api.openai.com/v1/models"),
-  openrouter: createOpenAIModelsConfig("https://openrouter.ai/api/v1/models"),
+  openrouter: { customResolver: resolveOpenRouterModels },
   nous: {
     ...createOpenAIModelsConfig(NOUS_MODELS_URL),
     parseResponse: normalizeNousModels,
@@ -618,6 +645,11 @@ const MODEL_FIELDS = [
 function nonChatKind(model, id) {
   const type = model.kind || model.type;
   if (["image", "embedding", "stt", "tts", "video", "systemone", "imageToText"].includes(type)) return type;
+  // A catalog row that declares a decisions output is a System One model even
+  // when it carries no explicit kind (OpenRouter's decisions listing does not).
+  if (Array.isArray(model.architecture?.output_modalities) && model.architecture.output_modalities.includes("decisions")) {
+    return "systemone";
+  }
   if (/embed/i.test(id)) return "embedding";
   if (/^(whisper|gpt-.*-transcribe)/i.test(id)) return "stt";
   if (/^(tts-|gpt-.*-tts)/i.test(id)) return "tts";

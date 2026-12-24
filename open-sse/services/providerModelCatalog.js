@@ -4,10 +4,16 @@ import { getThinkingLevels } from "../providers/thinkingLevels.js";
 
 export const INTERNAL_MODELS_FETCH_HEADER = "x-9r-internal-models-fetch";
 const cache = globalThis[Symbol.for("9router.providerModelCatalog")] ??= new Map();
+// One provider can need more than one public listing: OpenRouter's chat list
+// never contains a decisions (System One) model — those only come back from
+// ?output_modalities=decisions.
 const PUBLIC_CATALOGS = new Map([
-  ["opencode", "https://opencode.ai/zen/v1/models"],
-  ["opencode-go", "https://opencode.ai/zen/go/v1/models"],
-  ["openrouter", "https://openrouter.ai/api/v1/models"],
+  ["opencode", ["https://opencode.ai/zen/v1/models"]],
+  ["opencode-go", ["https://opencode.ai/zen/go/v1/models"]],
+  ["openrouter", [
+    "https://openrouter.ai/api/v1/models",
+    "https://openrouter.ai/api/v1/models?output_modalities=decisions",
+  ]],
 ]);
 const CAPABILITY_KEYS = ["vision", "pdf", "audioInput", "videoInput", "imageOutput", "audioOutput", "tools", "reasoning", "search", "thinkingCanDisable"];
 const LEVELS = new Set(["none", "off", "minimal", "low", "medium", "high", "xhigh", "max", "ultra", "thinking"]);
@@ -68,6 +74,7 @@ export function readModelMetadata(row) {
     capabilities,
     thinkingLevels,
     wireEfforts: wireEfforts ? efforts : undefined,
+    kind: Array.isArray(outputs) && includesModality(outputs, "decisions") ? "systemone" : undefined,
     isChat: Array.isArray(outputs) && includesModality(outputs, "text"),
   };
 }
@@ -86,32 +93,35 @@ function modelId(id, provider, prefix) {
   return id;
 }
 
-async function loadModels(provider, url, credentials, proxyOptions) {
-  try {
-    const headers = { [INTERNAL_MODELS_FETCH_HEADER]: "1", Accept: "application/json" };
-    if (provider === "opencode") headers["x-opencode-client"] = "desktop";
-    if (credentials.apiKey) headers.Authorization = `Bearer ${credentials.apiKey}`;
-    if (provider.startsWith("anthropic-compatible-")) {
-      headers["x-api-key"] = credentials.apiKey;
-      headers["anthropic-version"] = "2023-06-01";
+async function loadModels(provider, urls, credentials, proxyOptions) {
+  const models = new Map();
+  for (const url of [].concat(urls)) {
+    try {
+      const headers = { [INTERNAL_MODELS_FETCH_HEADER]: "1", Accept: "application/json" };
+      if (provider === "opencode") headers["x-opencode-client"] = "desktop";
+      if (credentials.apiKey) headers.Authorization = `Bearer ${credentials.apiKey}`;
+      if (provider.startsWith("anthropic-compatible-")) {
+        headers["x-api-key"] = credentials.apiKey;
+        headers["anthropic-version"] = "2023-06-01";
+      }
+      const options = { headers, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000) };
+      const usesProxy = proxyOptions?.connectionProxyEnabled || proxyOptions?.vercelRelayUrl || proxyOptions?.strictProxy;
+      const response = usesProxy ? await proxyAwareFetch(url, options, proxyOptions) : await fetch(url, options);
+      if (!response.ok) continue;
+      const data = await response.json();
+      const rows = Array.isArray(data) ? data : data?.data ?? data?.models ?? data?.results;
+      for (const row of Array.isArray(rows) ? rows : []) {
+        const id = row?.id || row?.name || row?.model;
+        if (typeof id !== "string" || !id.trim()) continue;
+        const key = modelId(id.trim(), provider, credentials.providerSpecificData?.prefix);
+        if (key && !models.has(key)) models.set(key, { name: row.name || key, ...readModelMetadata(row) });
+      }
+    } catch {
+      // One listing failing must not hide the others (a broken decisions
+      // endpoint should never take the chat catalog down with it).
     }
-    const options = { headers, cache: "no-store", redirect: "error", signal: AbortSignal.timeout(5000) };
-    const usesProxy = proxyOptions?.connectionProxyEnabled || proxyOptions?.vercelRelayUrl || proxyOptions?.strictProxy;
-    const response = usesProxy ? await proxyAwareFetch(url, options, proxyOptions) : await fetch(url, options);
-    if (!response.ok) return new Map();
-    const data = await response.json();
-    const rows = Array.isArray(data) ? data : data?.data ?? data?.models ?? data?.results;
-    const models = new Map();
-    for (const row of Array.isArray(rows) ? rows : []) {
-      const id = row?.id || row?.name || row?.model;
-      if (typeof id !== "string" || !id.trim()) continue;
-      const key = modelId(id.trim(), provider, credentials.providerSpecificData?.prefix);
-      if (key && !models.has(key)) models.set(key, { name: row.name || key, ...readModelMetadata(row) });
-    }
-    return models;
-  } catch {
-    return new Map();
   }
+  return models;
 }
 
 export function hasLiveModelCatalog(provider) {
@@ -119,22 +129,22 @@ export function hasLiveModelCatalog(provider) {
 }
 
 export async function getLiveModelCatalog(provider, credentials, proxyOptions) {
-  const publicUrl = PUBLIC_CATALOGS.get(provider);
+  const publicUrls = PUBLIC_CATALOGS.get(provider);
   const baseUrl = credentials?.providerSpecificData?.baseUrl;
-  if (!publicUrl && (!isCompatibleCatalogProvider(provider) || !credentials?.apiKey ||
+  if (!publicUrls && (!isCompatibleCatalogProvider(provider) || !credentials?.apiKey ||
     typeof baseUrl !== "string" || !baseUrl.trim())) return new Map();
 
-  let url;
+  let urls;
   try {
-    url = publicUrl || catalogUrl(provider, baseUrl);
+    urls = publicUrls || [catalogUrl(provider, baseUrl)];
   } catch {
     return new Map();
   }
   // The public listings never receive a routing account's token.
-  const auth = publicUrl ? {} : credentials;
-  const key = publicUrl ? provider : auth.connectionId || auth.id;
-  if (!key) return loadModels(provider, url, auth, proxyOptions);
-  const fingerprint = JSON.stringify([provider, url, auth.providerSpecificData?.prefix,
+  const auth = publicUrls ? {} : credentials;
+  const key = publicUrls ? provider : auth.connectionId || auth.id;
+  if (!key) return loadModels(provider, urls, auth, proxyOptions);
+  const fingerprint = JSON.stringify([provider, urls, auth.providerSpecificData?.prefix,
     proxyOptions?.connectionProxyUrl || "", proxyOptions?.connectionNoProxy || "",
     proxyOptions?.vercelRelayUrl || "", !!proxyOptions?.strictProxy, !!proxyOptions?.connectionProxyEnabled]);
   const found = cache.get(key);
@@ -143,7 +153,7 @@ export async function getLiveModelCatalog(provider, credentials, proxyOptions) {
   }
   if (cache.size >= 128 && !cache.has(key)) cache.delete(cache.keys().next().value);
   const entry = { fingerprint, apiKey: auth.apiKey, expiresAt: Infinity };
-  entry.models = loadModels(provider, url, auth, proxyOptions).then((models) => {
+  entry.models = loadModels(provider, urls, auth, proxyOptions).then((models) => {
     entry.expiresAt = Date.now() + (models.size ? 60_000 : 5_000);
     return models;
   });

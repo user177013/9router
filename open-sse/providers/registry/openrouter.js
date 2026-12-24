@@ -53,12 +53,27 @@ export default {
     { id: "google/veo-3.1", name: "Veo 3.1 (via OpenRouter)", params: ["duration","aspect_ratio","resolution"], kind: "video" },
     { id: "openai/sora-2-pro", name: "Sora 2 Pro (via OpenRouter)", params: ["duration","aspect_ratio","resolution"], kind: "video" },
     { id: "bytedance/seedance-2.0", name: "Seedance 2.0 (via OpenRouter)", params: ["duration","aspect_ratio","resolution"], kind: "video" },
+    // Decision (System One) models. Seed only: OpenRouter's live list comes from
+    // /api/v1/models?output_modalities=decisions (see modelCatalog discovery);
+    // the default /models listing omits every decisions entry.
     { id: "typesafe/jev-1.13", name: "Jev 1.13", kind: "systemone" },
+    { id: "~typesafe/jev-latest", name: "Jev Latest", kind: "systemone" },
+    { id: "google/gemini-decision-2", name: "Gemini Decision 2", kind: "systemone" },
+    { id: "cloudflare/clef-2", name: "Clef 2", kind: "systemone" },
+    { id: "liquid/d1.3", name: "Liquid D1.3", kind: "systemone" },
+    { id: "perplexity/guardian-1-decider", name: "Guardian 1 Decider", kind: "systemone" },
+    { id: "nvidia/nemotron-3.5-decision-8b:free", name: "Nemotron 3.5 Decision 8B (Free)", kind: "systemone" },
+    { id: "langchain/raven-1:free", name: "Raven 1 (Free)", kind: "systemone" },
+    { id: "perplexity/pplx-decider-v1.3:free", name: "PPLX Decider V1.3 (Free)", kind: "systemone" },
   ],
   serviceKinds: ["llm","embedding","tts","imageToText","video","systemone"],
-  // System One decision API (TypeSafe-compatible): https://openrouter.ai/docs/guides/community/typesafe-sdk
+  // Decisions API. /api/v1/systemone is the TypeSafe-SDK compat path and only
+  // accepts judgment questions (noul/choice/score/box); /api/v1/decisions is the
+  // canonical endpoint and also serves multi_choice and the extract_* value types.
+  // Docs: https://openrouter.ai/docs/guides/features/decisions
   systemoneConfig: {
-    baseUrl: "https://openrouter.ai/api/v1/systemone",
+    baseUrl: "https://openrouter.ai/api/v1/decisions",
+    path: "/api/v1/decisions",
     headers: {"HTTP-Referer":"https://endpoint-proxy.local","X-Title":"Endpoint Proxy"},
   },
   ttsConfig: {

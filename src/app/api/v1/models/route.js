@@ -590,7 +590,9 @@ export async function buildModelsList(kindFilter, options = {}) {
       // Resolve kind: prefer custom/live metadata, then static, then ID heuristics.
       const customKind = customModelKindById.get(modelId);
       const metadata = liveMetadataById.get(modelId);
-      const liveKind = liveModelKindById.get(modelId) || (metadata?.isChat ? LLM_KIND : null);
+      // `metadata.kind` carries non-chat classifications the live listing itself
+      // declares (OpenRouter marks decisions models only through output_modalities).
+      const liveKind = liveModelKindById.get(modelId) || metadata?.kind || (metadata?.isChat ? LLM_KIND : null);
       // Model ids whose namespace matches the provider alias (e.g. nvidia/nvclip,
       // nvidia/parakeet-*) were prefix-stripped above, so the static map still
       // keys them with the alias prefix; retry with the prefixed forms.

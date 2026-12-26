@@ -13,8 +13,16 @@ import { appendRequestLog, saveRequestDetail } from "@/lib/usageDb.js";
 import { decloakToolNames } from "../../utils/claudeCloaking.js";
 import { restoreToolNames } from "../../utils/opencodeFingerprint.js";
 import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
+import { extractResponseModel } from "../../utils/streamHelpers.js";
 import { RESPONSES_NAMESPACES } from "../../translator/schema/blocks.js";
 import { applyReasoningVisibility } from "../../utils/reasoningVisibility.js";
+
+// Deep-copy a parsed JSON body for the raw provider-response snapshot. Falls
+// back to a shallow copy if the value is not structured-cloneable.
+function clonePlainBody(body) {
+  if (!body || typeof body !== "object") return body || null;
+  try { return structuredClone(body); } catch { return { ...body }; }
+}
 
 /**
  * Convert an OpenAI Chat Completions non-streaming response body into the
@@ -265,6 +273,13 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
   // Decloak tool_use names once on raw Claude body, before any translation (INPUT side)
   responseBody = decloakToolNames(responseBody, toolNameMap);
 
+  // Snapshot the upstream-reported model and the raw body before the backfills
+  // below inject the requested `model` into the same object (same-format
+  // responses share `responseBody` with `translatedResponse`). A clone is used
+  // so translation-side edits to nested choices can't leak into the raw panel.
+  const actualModel = extractResponseModel(responseBody);
+  const rawProviderBody = clonePlainBody(responseBody);
+
   const usage = extractUsageFromResponse(responseBody);
   appendLog({ tokens: usage, status: "200 OK" });
   saveUsageStats({ provider, model, tokens: usage, connectionId, apiKey, endpoint: clientRawRequest?.endpoint, silent: true });
@@ -325,7 +340,8 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
     tokens: usage || { prompt_tokens: 0, completion_tokens: 0 },
     request: extractRequestConfig(body, stream),
     providerRequest: finalBody || translatedBody || null,
-    providerResponse: responseBody || null,
+    providerResponse: rawProviderBody || null,
+    actualModel,
     response: {
       content: translatedResponse?.choices?.[0]?.message?.content || translatedResponse?.content || null,
       thinking: translatedResponse?.choices?.[0]?.message?.reasoning_content || translatedResponse?.reasoning_content || null,

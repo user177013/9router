@@ -10,6 +10,28 @@ import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLin
 import { saveRequestDetail } from "@/lib/usageDb.js";
 import { SSE_HEADERS_CORS as SSE_HEADERS } from "../../utils/sseConstants.js";
 import { upstreamResponseHeaders } from "../../utils/upstreamHeaders.js";
+import { redactProviderStreamText } from "../../utils/requestLogger.js";
+import { extractResponseModelFromText } from "../../utils/streamHelpers.js";
+
+// Raw upstream text is stored for the Provider Response (Raw) panel. Redact
+// private reasoning fields and mark the value when the capture hit the cap so
+// the dashboard can show an honest, complete-as-possible raw view.
+function buildRawProviderResponse(meta) {
+  const raw = typeof meta?.rawResponse === "string" ? meta.rawResponse : "";
+  if (!raw) return null;
+  const redacted = redactProviderStreamText(raw);
+  if (meta.rawResponseTruncated) {
+    return `${redacted}\n[truncated: captured ${raw.length} of ${meta.rawResponseTotalChars} chars]`;
+  }
+  return redacted;
+}
+
+// The stream parser reports the routed model as chunks are decoded. When a
+// stream aborts before a complete line is parsed, fall back to scanning the raw
+// text so the actual model is still recorded.
+function resolveActualModel(meta) {
+  return meta?.upstreamModel || extractResponseModelFromText(meta?.rawResponse) || null;
+}
 
 // Codex returns Responses API SSE → which client format to translate INTO, by request sourceFormat.
 // Gemini-family all map to ANTIGRAVITY decoder; unknown sources fall back to OPENAI.
@@ -125,13 +147,15 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
   // never fires because TransformStream.flush() is skipped on cancel/abort.
   // Patch the record so it doesn't sit with empty content forever.
   const saveAbortedDetail = (reason, status) => {
+    const rawMeta = transformStream.getRawProviderResponse?.();
     saveRequestDetail(buildRequestDetail({
       provider, model, connectionId,
       latency: { ttft: 0, total: Date.now() - requestStartTime },
       tokens: { prompt_tokens: 0, completion_tokens: 0 },
       request: extractRequestConfig(body, stream),
       providerRequest: finalBody || translatedBody || null,
-      providerResponse: null,
+      providerResponse: buildRawProviderResponse(rawMeta),
+      actualModel: resolveActualModel(rawMeta),
       response: { content: "", thinking: null, type: "streaming", error: reason },
       pxpipe,
       status
@@ -166,7 +190,7 @@ export async function handleStreamingResponse({ providerResponse, provider, mode
 export function buildOnStreamComplete({ provider, model, connectionId, apiKey, requestStartTime, body, stream, finalBody, translatedBody, clientRawRequest, pxpipe, reqTag, log }) {
   const streamDetailId = `${Date.now()}-${Math.random().toString(36).slice(2, 11)}`;
 
-  const onStreamComplete = (contentObj, usage, ttftAt) => {
+  const onStreamComplete = (contentObj, usage, ttftAt, rawMeta = {}) => {
     const latency = {
       ttft: ttftAt ? ttftAt - requestStartTime : Date.now() - requestStartTime,
       total: Date.now() - requestStartTime
@@ -180,7 +204,8 @@ export function buildOnStreamComplete({ provider, model, connectionId, apiKey, r
       tokens: usage || { prompt_tokens: 0, completion_tokens: 0 },
       request: extractRequestConfig(body, stream),
       providerRequest: finalBody || translatedBody || null,
-      providerResponse: safeContent,
+      providerResponse: buildRawProviderResponse(rawMeta),
+      actualModel: resolveActualModel(rawMeta),
       response: { content: safeContent, thinking: safeThinking, type: "streaming" },
       pxpipe,
       status: "success"

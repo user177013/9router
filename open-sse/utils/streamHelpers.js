@@ -38,6 +38,51 @@ export function parseSSELine(line, format = null) {
   }
 }
 
+// Extract the upstream-reported model from a parsed response/chunk. Routed
+// providers (OpenRouter / Kilo Auto) report the actual model they chose in this
+// field; it is the only observable source once the stream is translated.
+export function extractResponseModel(obj) {
+  if (!obj || typeof obj !== "object") return null;
+  const candidates = [
+    obj.model,
+    obj.message?.model,
+    obj.response?.model,
+    obj.modelVersion,
+    obj.response?.modelVersion,
+    obj.data?.model,
+    obj.data?.response?.model,
+  ];
+  for (const candidate of candidates) {
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+  }
+  return null;
+}
+
+// Scan raw SSE/NDJSON text for the first upstream-reported model. Used when no
+// parsed chunk is available (buffered response, or a stream aborted mid-frame).
+export function extractResponseModelFromText(rawText) {
+  if (typeof rawText !== "string" || !rawText) return null;
+  for (const line of rawText.split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const payload = trimmed.startsWith("data:") ? trimmed.slice(5).trim() : trimmed;
+    if (!payload || payload === "[DONE]") continue;
+    const first = payload[0];
+    if (first !== "{" && first !== "[") continue;
+    try {
+      const model = extractResponseModel(JSON.parse(payload));
+      if (model) return model;
+    } catch {
+      // A stream cut mid-frame leaves an unparseable line. The model field
+      // precedes the truncated tail in routed-provider frames, so match it
+      // directly instead of discarding the partial line.
+      const match = payload.match(/"model"\s*:\s*"([^"\s]+)"/);
+      if (match) return match[1];
+    }
+  }
+  return null;
+}
+
 // Check if chunk has valuable content (not empty)
 export function hasValuableContent(chunk, format) {
   // OpenAI format

@@ -67,6 +67,11 @@ export const SEARXNG_URL = envUrl("SEARXNG_URL", "http://localhost:8888/search")
 // slow reasoning models aren't aborted mid-stream. Env: STREAM_STALL_TIMEOUT_MS.
 export const STREAM_STALL_TIMEOUT_MS = envMs("STREAM_STALL_TIMEOUT_MS", 360 * 1000);
 
+// Cap the raw upstream response captured for the Provider Response (Raw) panel
+// so a long stream cannot balloon memory. The persisted value is further capped
+// by the observability JSON size setting.
+export const RAW_PROVIDER_RESPONSE_MAX_CHARS = envMs("RAW_PROVIDER_RESPONSE_MAX_CHARS", 256 * 1024);
+
 // Idle deadline for Responses SSE buffered into a non-streaming reply.
 export const RESPONSES_JSON_IDLE_TIMEOUT_MS = envMs("RESPONSES_JSON_IDLE_TIMEOUT_MS", 120 * 1000);
 

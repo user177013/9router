@@ -10,6 +10,34 @@ export function redactReasoning(key, value) {
   return value;
 }
 
+// Redact private reasoning fields from raw provider stream text (SSE or
+// NDJSON) before it is persisted for Request Details. Framing lines (event:,
+// blanks, [DONE], truncation markers) pass through unchanged.
+export function redactProviderStreamText(text) {
+  if (typeof text !== "string" || !text) return text;
+  return text.split("\n").map((line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return line;
+    if (trimmed.startsWith("data:")) {
+      const payload = trimmed.slice(5).trim();
+      if (!payload || payload === "[DONE]") return line;
+      try {
+        return `data: ${JSON.stringify(JSON.parse(payload), redactReasoning)}`;
+      } catch {
+        return line;
+      }
+    }
+    if (trimmed.startsWith("{")) {
+      try {
+        return JSON.stringify(JSON.parse(trimmed), redactReasoning);
+      } catch {
+        return line;
+      }
+    }
+    return line;
+  }).join("\n");
+}
+
 // Raw network chunks can split even the field name. Only log complete, parseable SSE lines.
 function createReasoningLogFilter() {
   const maxLineChars = THINKING_LIMITS.frameChars;

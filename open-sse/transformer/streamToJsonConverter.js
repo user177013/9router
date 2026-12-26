@@ -23,6 +23,9 @@ function processSSEMessage(msg, state) {
   let parsed;
   try { parsed = JSON.parse(dataStr); }
   catch { return; }
+  if (!state.model && typeof parsed.response?.model === "string" && parsed.response.model) {
+    state.model = parsed.response.model;
+  }
 
   if (eventType === "response.created") {
     state.responseId = parsed.response?.id || state.responseId;
@@ -46,9 +49,10 @@ const EMPTY_RESPONSE = { input_tokens: 0, output_tokens: 0, total_tokens: 0 };
 /**
  * Convert Responses API SSE stream to single JSON response
  * @param {ReadableStream} stream - SSE stream from provider
+ * @param {{ onRawText?: (text: string) => void }} [options]
  * @returns {Promise<Object>} Final JSON response in Responses API format
  */
-export async function convertResponsesStreamToJson(stream) {
+export async function convertResponsesStreamToJson(stream, options = {}) {
   if (!stream || typeof stream.getReader !== "function") {
     return { id: `resp_${Date.now()}`, object: "response", created_at: Math.floor(Date.now() / 1000), status: "failed", output: [], usage: { ...EMPTY_RESPONSE } };
   }
@@ -59,11 +63,13 @@ export async function convertResponsesStreamToJson(stream) {
 
   const state = {
     responseId: "",
+    model: null,
     created: Math.floor(Date.now() / 1000),
     status: "in_progress",
     usage: { ...EMPTY_RESPONSE },
     items: new Map()
   };
+  let rawText = "";
 
   try {
     while (true) {
@@ -75,17 +81,20 @@ export async function convertResponsesStreamToJson(stream) {
       buffer = messages.pop() || "";
 
       for (const msg of messages) {
+        rawText += msg + "\n\n";
         processSSEMessage(msg, state);
       }
     }
 
     // Flush remaining buffer (last event may not end with \n\n)
     if (buffer.trim()) {
+      rawText += buffer;
       processSSEMessage(buffer, state);
     }
   } finally {
     reader.releaseLock();
   }
+  options.onRawText?.(rawText);
 
   // Build output array from accumulated items (ordered by index)
   const output = [];
@@ -97,6 +106,7 @@ export async function convertResponsesStreamToJson(stream) {
   return {
     id: state.responseId || `resp_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
     object: "response",
+    ...(state.model ? { model: state.model } : {}),
     created_at: state.created,
     status: state.status || "completed",
     output,

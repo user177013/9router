@@ -192,7 +192,10 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
   const isCodexResponsesApi = isResponsesProvider(provider) || targetFormat === FORMATS.OPENAI_RESPONSES;
   if (isCodexResponsesApi) {
     try {
-      const jsonResponse = await convertResponsesStreamToJson(providerResponse.body);
+      let rawResponsesText = "";
+      const jsonResponse = await convertResponsesStreamToJson(providerResponse.body, {
+        onRawText: (text) => { rawResponsesText = text; },
+      });
       if (onRequestSuccess) await onRequestSuccess();
 
       const usage = jsonResponse.usage || {};
@@ -212,6 +215,8 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
         ...ctx,
         latency: { ttft: totalLatency, total: totalLatency },
         tokens: { prompt_tokens: inTokensForLog, completion_tokens: usage.output_tokens || 0 },
+        providerResponse: rawResponsesText || null,
+        actualModel: jsonResponse.model || null,
         response: { content: textContent, thinking: null, finish_reason: jsonResponse.status || "unknown" },
         status: "success"
       }, { endpoint: clientRawRequest?.endpoint || null })).catch(() => {});
@@ -321,6 +326,8 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
       ...ctx,
       latency: { ttft: totalLatency, total: totalLatency },
       tokens: usage,
+      providerResponse: sseText || null,
+      actualModel: parsed.model || null,
       response: {
         content: parsed.choices?.[0]?.message?.content || null,
         thinking: parsed.choices?.[0]?.message?.reasoning_content || null,

@@ -1,5 +1,5 @@
 import { getAdapter } from "../driver.js";
-import { redactReasoning } from "../../../../open-sse/utils/requestLogger.js";
+import { redactReasoning, redactProviderStreamText } from "../../../../open-sse/utils/requestLogger.js";
 import { parseJson, stringifyJson } from "../helpers/jsonCol.js";
 import { aggregateRequestHealth } from "@/shared/utils/healthStats.js";
 import { usageStart } from "./usageRepo.js";
@@ -69,7 +69,17 @@ function generateDetailId(model) {
   return `${timestamp}-${random}-${modelPart}`;
 }
 
+// Pre-truncation preview keeps almost the whole size budget so an oversized
+// payload is still inspectable (the old 200-char stub hid the model field and
+// the first stream chunks).
 function truncateField(obj, maxSize) {
+  if (typeof obj === "string") {
+    const safe = redactProviderStreamText(obj);
+    if (safe.length > maxSize) {
+      return `${safe.slice(0, maxSize)}\n[truncated: showing ${maxSize} of ${safe.length} chars]`;
+    }
+    return safe;
+  }
   let redacted = false;
   const str = JSON.stringify(obj || {}, function (key, value) {
     const safe = redactReasoning.call(this, key, value);
@@ -77,7 +87,8 @@ function truncateField(obj, maxSize) {
     return safe;
   });
   if (str.length > maxSize) {
-    return { _truncated: true, _originalSize: str.length, _preview: str.substring(0, 200) };
+    const previewSize = Math.max(200, maxSize - 256);
+    return { _truncated: true, _originalSize: str.length, _preview: str.substring(0, previewSize) };
   }
   return redacted ? JSON.parse(str) : obj || {};
 }
@@ -103,6 +114,7 @@ async function flushToDatabase() {
             id: item.id,
             provider: item.provider || null,
             model: item.model || null,
+            actualModel: item.actualModel || null,
             connectionId: item.connectionId || null,
             timestamp: item.timestamp,
             status: item.status || null,

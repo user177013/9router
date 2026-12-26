@@ -312,8 +312,13 @@ export default function RequestDetailsTab() {
                     <td className="whitespace-nowrap p-4 text-sm text-text-main">
                       {new Date(detail.timestamp).toLocaleString()}
                     </td>
-                    <td className="max-w-[260px] truncate p-4 font-mono text-sm text-text-main">
-                      {detail.model}
+                    <td className="max-w-[260px] p-4 font-mono text-sm text-text-main">
+                      <div className="truncate">{detail.model}</div>
+                      {detail.actualModel && detail.actualModel !== detail.model && (
+                        <div className="truncate text-xs text-text-muted" title={`Upstream reported model: ${detail.actualModel}`}>
+                          → {detail.actualModel}
+                        </div>
+                      )}
                     </td>
                     <td className="max-w-[180px] truncate p-4 text-sm text-text-main">
                        <span className="font-medium">
@@ -392,6 +397,14 @@ export default function RequestDetailsTab() {
                 <span className="text-text-muted">Model:</span>{" "}
                 <span className="text-text-main font-mono">{selectedDetail.model}</span>
               </div>
+              {selectedDetail.actualModel && (
+                <div>
+                  <span className="text-text-muted" title="Model the upstream provider reported in its response (e.g. the concrete model chosen by an Auto route)">
+                    Actual Model:
+                  </span>{" "}
+                  <span className="text-text-main font-mono">{selectedDetail.actualModel}</span>
+                </div>
+              )}
               <div>
                 <span className="text-text-muted">Status:</span>{" "}
                 <span className={cn(

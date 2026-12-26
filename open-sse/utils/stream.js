@@ -4,10 +4,11 @@ import { PROVIDERS } from "../config/providers.js";
 import { liftReasoningAliases } from "../translator/concerns/reasoning.js";
 import { appendRequestLog } from "@/lib/usageDb.js";
 import { extractUsage, mergeUsage, hasValidUsage, estimateUsage, logUsage, addBufferToUsage, filterUsageForFormat, COLORS } from "./usageTracking.js";
-import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds } from "./streamHelpers.js";
+import { parseSSELine, hasValuableContent, fixInvalidId, formatSSE, ensureStreamToolCallIds, extractResponseModel } from "./streamHelpers.js";
 import { restoreToolNames } from "./opencodeFingerprint.js";
 import { getOpenAIResponsesEventName, isOpenAIResponsesTerminalEvent, formatIncompleteOpenAIResponsesStreamFailure } from "./responsesStreamHelpers.js";
 import { dbg, isDebugEnabled } from "./debugLog.js";
+import { RAW_PROVIDER_RESPONSE_MAX_CHARS } from "../config/runtimeConfig.js";
 
 import { SSE_DONE, SSE_HEADERS, SSE_HEADERS_NO_BUFFER } from "./sseConstants.js";
 
@@ -104,6 +105,34 @@ export function createSSEStream(options = {}) {
   let sseEmittedCount = 0;
   const eventTypeCounts = {};
 
+  // Raw upstream bytes + the model the provider actually reports in its
+  // response (routed gateways like OpenRouter/Kilo Auto pick a concrete model
+  // here). Both are surfaced in Request Details for transparency/debugging.
+  let rawProviderText = "";
+  let rawProviderTruncated = false;
+  let rawProviderTotalChars = 0;
+  let upstreamModel = null;
+  const noteRawProviderText = (text) => {
+    if (!text) return;
+    rawProviderTotalChars += text.length;
+    if (rawProviderText.length >= RAW_PROVIDER_RESPONSE_MAX_CHARS) {
+      rawProviderTruncated = true;
+      return;
+    }
+    const room = RAW_PROVIDER_RESPONSE_MAX_CHARS - rawProviderText.length;
+    if (text.length <= room) {
+      rawProviderText += text;
+    } else {
+      rawProviderText += text.slice(0, room);
+      rawProviderTruncated = true;
+    }
+  };
+  const noteUpstreamModel = (obj) => {
+    if (upstreamModel) return;
+    const found = extractResponseModel(obj);
+    if (found) upstreamModel = found;
+  };
+
   // Track Responses API event framing for same-format passthrough (codex)
   let currentOpenAIResponsesEvent = null;
   let openAIResponsesTerminalSeen = false;
@@ -144,7 +173,12 @@ export function createSSEStream(options = {}) {
       onStreamComplete({
         content: accumulatedContent,
         thinking: accumulatedThinking
-      }, finalUsage, ttftAt);
+      }, finalUsage, ttftAt, {
+        rawResponse: rawProviderText,
+        rawResponseTruncated: rawProviderTruncated,
+        rawResponseTotalChars: rawProviderTotalChars,
+        upstreamModel
+      });
     }
   };
 
@@ -163,10 +197,11 @@ export function createSSEStream(options = {}) {
     finalizeStream();
   };
 
-  return new TransformStream({
+  const transformStream = new TransformStream({
     transform(chunk, controller) {
       if (!ttftAt) ttftAt = Date.now();
       const text = decoder.decode(chunk, { stream: true });
+      noteRawProviderText(text);
       buffer += text;
       reqLogger?.appendProviderChunk?.(text);
 
@@ -203,6 +238,7 @@ export function createSSEStream(options = {}) {
           if (trimmed.startsWith("data:") && trimmed.slice(5).trim() !== "[DONE]") {
             try {
               let parsed = JSON.parse(trimmed.slice(5).trim());
+              noteUpstreamModel(parsed);
 
               const idFixed = fixInvalidId(parsed);
 
@@ -345,6 +381,7 @@ export function createSSEStream(options = {}) {
 
         const parsed = parseSSELine(trimmed, targetFormat);
         if (!parsed) continue;
+        noteUpstreamModel(parsed);
 
         // Responses API same-format passthrough: preserve event framing + track terminal state
         const isOpenAIResponsesStream = targetFormat === FORMATS.OPENAI_RESPONSES;
@@ -507,7 +544,10 @@ export function createSSEStream(options = {}) {
       dbg("SSE", `flush | provider=${provider} | model=${model} | recvLines=${sseLineCount} | emitted=${sseEmittedCount} | events=[${evtSummary}]`);
       try {
         const remaining = decoder.decode();
-        if (remaining) buffer += remaining;
+        if (remaining) {
+          noteRawProviderText(remaining);
+          buffer += remaining;
+        }
 
         if (mode === STREAM_MODE.PASSTHROUGH) {
           // An unterminated trailing "data: [DONE]" is the upstream sentinel: don't
@@ -515,6 +555,9 @@ export function createSSEStream(options = {}) {
           // below, #5592).
           const tail = buffer.trim();
           const tailIsDone = tail.startsWith("data:") && tail.slice(5).trim() === "[DONE]";
+          if (!tailIsDone && tail.startsWith("data:")) {
+            try { noteUpstreamModel(JSON.parse(tail.slice(5).trim())); } catch { /* ignore */ }
+          }
           if (!tailIsDone && buffer) {
             let output = buffer;
             if (buffer.startsWith("data:") && !buffer.startsWith("data: ")) {
@@ -545,6 +588,7 @@ export function createSSEStream(options = {}) {
           // accepts "data: " lines, so an NDJSON provider (Ollama) lost whatever
           // arrived without its closing newline.
           const parsed = parseSSELine(buffer.trim(), targetFormat);
+          if (parsed) noteUpstreamModel(parsed);
           // parseSSELine turns the SSE sentinel "data: [DONE]" into { done: true },
           // which must not be translated. An Ollama chunk also carries done:true,
           // but it is the real final chunk — it holds finish_reason and the token
@@ -620,6 +664,13 @@ export function createSSEStream(options = {}) {
       }
     }
   });
+  transformStream.getRawProviderResponse = () => ({
+    rawResponse: rawProviderText,
+    rawResponseTruncated: rawProviderTruncated,
+    rawResponseTotalChars: rawProviderTotalChars,
+    upstreamModel
+  });
+  return transformStream;
 }
 
 export function createSSETransformStreamWithLogger(targetFormat, sourceFormat, provider = null, reqLogger = null, toolNameMap = null, model = null, connectionId = null, body = null, onStreamComplete = null, apiKey = null, customToolNames = null, credentials = null, onTerminal = null) {

@@ -11,6 +11,7 @@ const connection = {
 const mocks = vi.hoisted(() => ({
   createProviderNode: vi.fn(),
   getProviderNodeById: vi.fn(),
+  getProviderConnectionById: vi.fn(),
   updateProviderNode: vi.fn(),
   updateProviderConnection: vi.fn(),
   readProviderCatalogs: vi.fn(),
@@ -22,7 +23,7 @@ vi.mock("@/models", () => ({
   getProviderConnections: async () => [],
 }));
 vi.mock("@/lib/localDb", () => ({
-  getProviderConnectionById: async () => connection,
+  getProviderConnectionById: mocks.getProviderConnectionById,
   updateProviderConnection: mocks.updateProviderConnection,
   getProviderConnections: async () => [connection],
   getCombos: async () => [],
@@ -64,6 +65,7 @@ describe("TokenRouter provider wiring", () => {
   beforeEach(() => {
     vi.resetAllMocks();
     vi.stubGlobal("fetch", vi.fn(async () => Response.json({ data: [] })));
+    mocks.getProviderConnectionById.mockResolvedValue(connection);
     mocks.getProviderNodeById.mockResolvedValue(node);
     mocks.createProviderNode.mockImplementation(async (data) => data);
     mocks.updateProviderNode.mockImplementation(async (id, data) => ({ id, ...data }));
@@ -77,6 +79,23 @@ describe("TokenRouter provider wiring", () => {
     expect(result.valid).toBe(status === 200);
     expect(fetch).toHaveBeenCalledWith(modelsUrl, expect.objectContaining({
       headers: { Authorization: "Bearer test-key" },
+    }));
+  });
+
+  it("clears a stale HTTP code when a connection test returns an unclassified error", async () => {
+    mocks.getProviderConnectionById.mockResolvedValue({
+      ...connection,
+      provider: "provider-without-test",
+      errorCode: 401,
+    });
+
+    const result = await testSingleConnection(connection.id);
+
+    expect(result).toMatchObject({ valid: false, error: "Provider test not supported" });
+    expect(mocks.updateProviderConnection).toHaveBeenCalledWith(connection.id, expect.objectContaining({
+      testStatus: "error",
+      lastError: "Provider test not supported",
+      errorCode: null,
     }));
   });
 

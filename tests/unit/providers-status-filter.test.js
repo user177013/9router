@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   STATUS_FILTER_OPTIONS,
+  getConnectionErrorTag,
   getConnectionStatus,
   matchesStatusFilter,
   sortProviderCards,
@@ -49,6 +50,32 @@ describe("providers status filter", () => {
     expect(matchesStatusFilter("inactive", disabledStats)).toBe(true);
     expect(matchesStatusFilter("active", disabledStats)).toBe(false);
     expect(matchesStatusFilter("none", disabledStats)).toBe(false);
+  });
+});
+
+describe("provider connection error tags", () => {
+  it("does not let a stale HTTP code override the current test error", () => {
+    expect(getConnectionErrorTag({
+      testStatus: "error",
+      errorCode: 401,
+      lastError: "Provider test not supported",
+    })).toBe("ERR");
+  });
+
+  it("uses the current error message when it contains a code", () => {
+    expect(getConnectionErrorTag({
+      testStatus: "error",
+      errorCode: 401,
+      lastError: "[429] Too many requests",
+    })).toBe("429");
+  });
+
+  it("preserves runtime error codes for unavailable connections", () => {
+    expect(getConnectionErrorTag({
+      testStatus: "unavailable",
+      errorCode: 429,
+      lastError: "Too many requests",
+    })).toBe("429");
   });
 });
 

@@ -58,7 +58,13 @@ export default function DashboardLayout({ children }) {
   }, [sidebarOpen]);
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-bg lg-stage lg-app-shell">
+    {/* `overflow-clip`, not `overflow-hidden`: `hidden` still creates a scroll
+        container, so the decorative `.lg-stage::before` layer (`inset:-10%`)
+        makes the shell ~78px taller than the viewport. Anything that scrolls an
+        element into view (scrollIntoView, focus) then shifts the whole UI up and
+        leaves a band at the bottom. `clip` clips it without becoming scrollable.
+        See decolua/9router#6252 / PR #6253. */}
+    <div className="flex h-dvh w-full overflow-clip bg-bg lg-stage lg-app-shell">
       <div className="lg-toast-region fixed z-[80] flex w-[min(92vw,380px)] flex-col gap-2">
         {notifications.map((n) => {
           const style = getToastStyle(n.type);

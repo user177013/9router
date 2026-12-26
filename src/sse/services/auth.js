@@ -177,7 +177,9 @@ async function selectProviderCredentials(provider, excludeConnectionIds = null, 
           retryAfter: earliest,
           retryAfterHuman: formatRetryAfter(earliest),
           lastError: earliestConn?.lastError || null,
-          lastErrorCode: earliestConn?.errorCode || null
+          lastErrorCode: earliestConn?.errorCode || null,
+          // Handlers still need the connection-level keyless setting while every account is locked.
+          providerSpecificData: earliestConn?.providerSpecificData
         };
       }
       log.warn("AUTH", `${provider} | all ${connections.length} accounts unavailable`);

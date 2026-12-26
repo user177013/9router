@@ -122,13 +122,21 @@ function describeNetworkFailure({ providerId, err, url, timeoutMs, token }) {
 
 /**
  * Run a single dedicated search provider attempt.
+ *
+ * Keyless is available only when the provider config carries a `keyless` descriptor.
+ * Without one, a missing token still fails fast at 401 exactly as before.
+ *
+ * @param {object}  options
+ * @param {boolean} [options.keyless] true = force keyless, false = forbid, undefined = auto (when no token)
  * @returns {Promise<{success:boolean, status?:number, error?:string, data?:object}>}
  */
-async function tryDedicatedProvider({ provider, providerConfig, body, credentials, log, globalStartTime }) {
+async function tryDedicatedProvider({ provider, providerConfig, body, credentials, log, globalStartTime, keyless: keylessOption }) {
   const startTime = Date.now();
   const token = credentials?.apiKey || credentials?.accessToken || undefined;
+  const keylessCfg = providerConfig.keyless;
+  const keyless = keylessCfg ? (keylessOption === true || (keylessOption !== false && !token)) : false;
 
-  if (providerConfig.authType !== "none" && !token) {
+  if (providerConfig.authType !== "none" && !token && !keyless) {
     return { success: false, status: 401, error: `No credentials for provider: ${provider.id}` };
   }
 
@@ -137,6 +145,7 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
     searchType: body.search_type || (providerConfig.searchTypes?.[0] || "web"),
     maxResults: Math.min(body.max_results || providerConfig.defaultMaxResults || 5, providerConfig.maxMaxResults || 100),
     token,
+    keyless,
     country: body.country,
     language: body.language,
     timeRange: body.time_range,
@@ -205,7 +214,8 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
     const duration = Date.now() - startTime;
     const usage = {
       queries_used: 1,
-      search_cost_usd: providerConfig.costPerQuery ?? null,
+      // Keyless queries are not billed to the configured account.
+      search_cost_usd: keyless ? 0 : (providerConfig.costPerQuery ?? null),
     };
     if (Number.isFinite(providerConfig.creditsPerResult)) {
       usage.provider_credits_used = results.length * providerConfig.creditsPerResult;
@@ -242,9 +252,10 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
  * @param {object}   options.provider        Provider entry from AI_PROVIDERS
  * @param {object}   [options.providerConfig] Provider's searchConfig (if dedicated)
  * @param {object|null} options.credentials  Provider credentials
+ * @param {boolean}  [options.keyless]       Explicit keyless override; falls back to body.provider_options.keyless
  * @param {object}   [options.log]           Logger
  */
-export async function handleSearchCore({ body, provider, providerConfig, credentials, log }) {
+export async function handleSearchCore({ body, provider, providerConfig, credentials, log, keyless }) {
   const globalStartTime = Date.now();
 
   // 1. Sanitize query
@@ -255,13 +266,16 @@ export async function handleSearchCore({ body, provider, providerConfig, credent
   // 2. Route: dedicated search API takes priority over chat-based
   let result;
   if (providerConfig) {
+    const rawKeyless = keyless !== undefined ? keyless : body.provider_options?.keyless;
+    const requestedKeyless = typeof rawKeyless === "boolean" ? rawKeyless : undefined;
     result = await tryDedicatedProvider({
       provider,
       providerConfig,
       body: normalizedBody,
       credentials,
       log,
-      globalStartTime
+      globalStartTime,
+      keyless: requestedKeyless
     });
   } else if (provider.searchViaChat) {
     result = await handleChatSearch({

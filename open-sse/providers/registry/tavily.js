@@ -1,3 +1,6 @@
+// Shared descriptor for Tavily's keyless tier: sent instead of Authorization, never alongside it.
+const KEYLESS = { header: "X-Tavily-Access-Mode", value: "keyless" };
+
 export default {
   id: "tavily",
   alias: "tavily",
@@ -22,6 +25,7 @@ export default {
     method: "POST",
     authType: "apikey",
     authHeader: "bearer",
+    keyless: KEYLESS,
     costPerQuery: 0.008,
     freeMonthlyQuota: 1000,
     searchTypes: [
@@ -38,6 +42,7 @@ export default {
     method: "POST",
     authType: "apikey",
     authHeader: "bearer",
+    keyless: KEYLESS,
     costPerQuery: 0.008,
     freeMonthlyQuota: 1000,
     formats: [

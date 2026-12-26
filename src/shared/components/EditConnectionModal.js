@@ -8,6 +8,7 @@ import Button from "@/shared/components/Button";
 import Badge from "@/shared/components/Badge";
 import { isOpenAICompatibleProvider, isAnthropicCompatibleProvider, AI_PROVIDERS } from "@/shared/constants/providers";
 import Select from "@/shared/components/Select";
+import { normalizeKeylessMode } from "@/sse/services/keylessPolicy";
 import AzureDeploymentPoolFields from "@/shared/components/AzureDeploymentPoolFields";
 import { getAzureDeploymentPool, parseAzureDeploymentNames } from "open-sse/providers/azureDeployment.js";
 
@@ -29,6 +30,7 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
   const [cloudflareData, setCloudflareData] = useState({ accountId: "" });
   const [awsData, setAwsData] = useState({ profile: "", region: "", accessKeyId: "", sessionToken: "" });
   const [clearAwsSessionToken, setClearAwsSessionToken] = useState(false);
+  const [keylessMode, setKeylessMode] = useState("auto");
   const [region, setRegion] = useState("");
   const [testing, setTesting] = useState(false);
   const [testResult, setTestResult] = useState(null);
@@ -66,6 +68,9 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
           sessionToken: "",
         });
         setClearAwsSessionToken(false);
+      }
+      if (AI_PROVIDERS?.[connection.provider]?.keyless) {
+        setKeylessMode(normalizeKeylessMode(connection.providerSpecificData?.keylessMode));
       }
       // Load region for providers that support it (e.g. xiaomi-tokenplan)
       const providerCfg = AI_PROVIDERS?.[connection.provider];
@@ -208,6 +213,9 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
       // Persist updated region for region-aware providers
       if (providerRegions && region) {
         updates.providerSpecificData = buildRegionSpecificData();
+      }
+      if (AI_PROVIDERS?.[connection.provider]?.keyless) {
+        updates.providerSpecificData = { ...(connection.providerSpecificData || {}), keylessMode };
       }
       
       await onSave(updates);
@@ -356,6 +364,20 @@ export default function EditConnectionModal({ isOpen, connection, proxyPools, on
             value={region}
             onChange={(e) => setRegion(e.target.value)}
             options={providerRegions.map((r) => ({ value: r.id, label: r.label }))}
+          />
+        )}
+
+        {AI_PROVIDERS?.[connection.provider]?.keyless && (
+          <Select
+            label="Keyless mode"
+            value={keylessMode}
+            onChange={(e) => setKeylessMode(e.target.value)}
+            options={[
+              { value: "auto", label: "Auto (API key first, keyless when credits run out)" },
+              { value: "prefer", label: "Prefer keyless (free tier first, API key on rate limit)" },
+              { value: "off", label: "Off (never use keyless)" },
+            ]}
+            hint="Keyless uses Tavily's free, rate-limited tier without an API key."
           />
         )}
 

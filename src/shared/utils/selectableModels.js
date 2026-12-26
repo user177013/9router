@@ -34,6 +34,11 @@ export const PROVIDER_ORDER = [
 export const NO_AUTH_PROVIDER_IDS = Object.keys(AI_PROVIDERS)
   .filter((id) => AI_PROVIDERS[id].noAuth && !AI_PROVIDERS[id].hidden);
 
+// Keyless-capable providers serve requests on a free, rate-limited tier without
+// a stored credential (e.g. Tavily), so they must be selectable with no connection.
+export const KEYLESS_PROVIDER_IDS = Object.keys(AI_PROVIDERS)
+  .filter((id) => AI_PROVIDERS[id].keyless && !AI_PROVIDERS[id].hidden);
+
 // Only these registry validation URLs are also OpenAI-style model catalogs.
 export const REGISTRY_MODEL_ENDPOINTS = [
   "api-airforce", "baidu", "bazaarlink", "bluesminds", "deeprelay", "featherless",
@@ -222,6 +227,11 @@ export function buildModelGroups({
     ? NO_AUTH_PROVIDER_IDS.filter((id) => (AI_PROVIDERS[id]?.serviceKinds || ["llm"]).includes(kindFilter))
     : NO_AUTH_PROVIDER_IDS).filter((id) => !deactivatedProviderIds.has(id));
 
+  // Keyless providers need no connection; apply the same kind + deactivation filters.
+  const keylessIds = (kindFilter
+    ? KEYLESS_PROVIDER_IDS.filter((id) => (AI_PROVIDERS[id]?.serviceKinds || ["llm"]).includes(kindFilter))
+    : KEYLESS_PROVIDER_IDS).filter((id) => !deactivatedProviderIds.has(id));
+
   // Compatible nodes (OpenAI/Anthropic Compatible) that already have user-added
   // custom models should be selectable even without an API-key connection. Local /
   // self-hosted endpoints (Ollama, internal relays, etc.) don't always need a stored
@@ -243,6 +253,7 @@ export function buildModelGroups({
   const providerIdsToShow = new Set([
     ...activeConnectionIds,  // Only connected providers
     ...noAuthIds,            // No-auth providers (kind-filtered)
+    ...keylessIds,           // Keyless providers (kind-filtered)
     ...compatibleNodeIds,    // Compatible nodes with user-added models
   ].filter((id) => !deactivatedProviderIds.has(id)));
 

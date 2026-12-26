@@ -15,6 +15,7 @@ import { updateProviderCredentials, checkAndRefreshToken } from "../services/tok
 import { handleComboChat, getComboModelsFromData } from "open-sse/services/combo.js";
 import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
 import { assertPublicUrlResolved } from "@/shared/utils/ssrfGuard.js";
+import { normalizeKeylessMode, resolveKeylessPolicy, shouldFallbackToKeyless } from "../services/keylessPolicy.js";
 
 /**
  * Handle web fetch (URL extraction) request for the SSE/Next.js server.
@@ -160,6 +161,38 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Fetch failed");
   }
 
+  const keylessSupported = !!providerConfig?.keyless;
+  const requestKeyless = typeof body.provider_options?.keyless === "boolean" ? body.provider_options.keyless : undefined;
+  const keylessJsonResponse = (data) => new Response(JSON.stringify(data), {
+    headers: { "Content-Type": "application/json", "Access-Control-Allow-Origin": "*" }
+  });
+
+  let keylessTried = false;
+  const tryKeyless = async () => {
+    keylessTried = true;
+    log.info("AUTH", `${providerId} keyless mode`);
+    const result = await handleFetchCore({
+      url: targetUrl,
+      format,
+      maxCharacters,
+      provider: resolvedProvider.id,
+      providerConfig,
+      credentials: null,
+      keyless: true,
+      log
+    });
+    if (result.success) return { success: true, response: keylessJsonResponse(result.data) };
+    return {
+      success: false,
+      response: errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Fetch failed")
+    };
+  };
+
+  // Forced keyless: no credential lookup and no keyed fallback — the client asked for the free tier.
+  if (keylessSupported && requestKeyless === true) {
+    return (await tryKeyless()).response;
+  }
+
   // Credential + fallback loop
   const excludeConnectionIds = new Set();
   let lastError = null;
@@ -174,6 +207,13 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
     const credentials = await getProviderCredentials(providerId, excludeConnectionIds, fetchLockKey);
 
     if (!credentials || credentials.allRateLimited) {
+      const connectionMode = normalizeKeylessMode(credentials?.providerSpecificData?.keylessMode);
+      if (keylessSupported && !keylessTried && requestKeyless !== false && connectionMode !== "off") {
+        const keyless = await tryKeyless();
+        if (keyless.success) return keyless.response;
+        // With no locked keyed account left to report, surface the keyless failure itself.
+        if (!credentials?.allRateLimited) return keyless.response;
+      }
       if (credentials?.allRateLimited) {
         const errorMsg = lastError || credentials.lastError || "Unavailable";
         const status = lastStatus || Number(credentials.lastErrorCode) || HTTP_STATUS.SERVICE_UNAVAILABLE;
@@ -189,6 +229,19 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
     }
 
     log.info("AUTH", `\x1b[32mUsing ${providerId} account: ${credentials.connectionName}\x1b[0m`);
+
+    const connectionMode = normalizeKeylessMode(credentials.providerSpecificData?.keylessMode);
+    const policy = resolveKeylessPolicy({
+      keylessSupported,
+      hasCredentials: true,
+      requestKeyless,
+      connectionMode
+    });
+    if (policy === "keyless-first" && !keylessTried) {
+      const keyless = await tryKeyless();
+      if (keyless.success) return keyless.response;
+      log.warn("AUTH", `${providerId} keyless request failed, using API key`);
+    }
 
     const refreshedCredentials = await checkAndRefreshToken(providerId, credentials);
 
@@ -231,6 +284,12 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
       lastError = result.error;
       lastStatus = result.status;
       continue;
+    }
+
+    // Quota/plan exhaustion (432/433) is not an account fallback, so the keyed attempt is final:
+    // retry the same request keyless before surfacing the keyed error.
+    if (policy === "keyed-first" && !keylessTried && shouldFallbackToKeyless(result.status)) {
+      return (await tryKeyless()).response;
     }
 
     return errorResponse(result.status || HTTP_STATUS.BAD_GATEWAY, result.error || "Fetch failed");

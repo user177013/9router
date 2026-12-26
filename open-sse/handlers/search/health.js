@@ -109,6 +109,8 @@ export async function probeSearchProvider({ providerId, providerConfig }) {
         query: "ping",
         searchType: providerConfig.searchTypes?.[0] || "web",
         maxResults: 1,
+        // The probe carries no credentials, so a keyless-capable config must use its keyless tier.
+        keyless: !!providerConfig?.keyless,
       }
     );
   } catch (err) {

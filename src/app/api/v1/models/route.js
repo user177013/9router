@@ -440,6 +440,15 @@ export async function buildModelsList(kindFilter, options = {}) {
     }
   }
 
+  // Keyless providers serve web search/fetch with no stored credentials (free,
+  // rate-limited tier), so clients must see ${alias}/search and ${alias}/fetch on
+  // a fresh install. providerMatchesKinds keeps e.g. tavily out of the LLM list.
+  for (const [id, provider] of Object.entries(AI_PROVIDERS)) {
+    if (provider?.keyless && !activeConnectionByProvider.has(id) && providerMatchesKinds(id, kindFilter)) {
+      activeConnectionByProvider.set(id, { id: "keyless", provider: id, isActive: true });
+    }
+  }
+
   // Advertise only providers that can actually serve a request: active
   // connections plus the no-auth free providers injected above. Without this a
   // fresh install advertised every static catalog entry and the first chat

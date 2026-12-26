@@ -14,6 +14,7 @@ import * as log from "../utils/logger.js";
 import { updateProviderCredentials, checkAndRefreshToken } from "../services/tokenRefresh.js";
 import { handleComboChat, getComboModelsFromData } from "open-sse/services/combo.js";
 import { getKeyAccessContext, enforceKeyAccessProvider } from "../services/keyAccess.js";
+import { normalizeKeylessMode, resolveKeylessPolicy, shouldFallbackToKeyless } from "../services/keylessPolicy.js";
 
 /**
  * Handle web search request for the SSE/Next.js server.
@@ -149,10 +150,40 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
     return result.response;
   }
 
+  const keylessSupported = !!providerConfig?.keyless;
+  const requestKeyless = typeof body.provider_options?.keyless === "boolean" ? body.provider_options.keyless : undefined;
+
+  // Forced keyless: no credential lookup and no keyed fallback — the client asked for the free tier.
+  if (keylessSupported && requestKeyless === true) {
+    log.info("AUTH", `${providerId} keyless mode (requested)`);
+    const result = await handleSearchCore({
+      body: coreBody,
+      provider: resolvedProvider,
+      providerConfig,
+      credentials: null,
+      keyless: true,
+      log
+    });
+    return result.response;
+  }
+
   // Credential + fallback loop
   const excludeConnectionIds = new Set();
   let lastError = null;
   let lastStatus = null;
+  let keylessTried = false;
+  const tryKeyless = () => {
+    keylessTried = true;
+    log.info("AUTH", `${providerId} keyless mode`);
+    return handleSearchCore({
+      body: coreBody,
+      provider: resolvedProvider,
+      providerConfig,
+      credentials: null,
+      keyless: true,
+      log
+    });
+  };
 
   // Credential fallback: some search providers reuse the API key of a related
   // chat provider (e.g. ollama-search reuses the `ollama` chat key, zai-search
@@ -183,6 +214,13 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
     }
 
     if (!credentials || credentials.allRateLimited) {
+      const connectionMode = normalizeKeylessMode(credentials?.providerSpecificData?.keylessMode);
+      if (keylessSupported && !keylessTried && requestKeyless !== false && connectionMode !== "off") {
+        const keylessResult = await tryKeyless();
+        if (keylessResult.success) return keylessResult.response;
+        // With no locked keyed account left to report, surface the keyless failure itself.
+        if (!credentials?.allRateLimited) return keylessResult.response;
+      }
       if (credentials?.allRateLimited) {
         const errorMsg = lastError || credentials.lastError || "Unavailable";
         const status = lastStatus || Number(credentials.lastErrorCode) || HTTP_STATUS.SERVICE_UNAVAILABLE;
@@ -198,6 +236,19 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
     }
 
     log.info("AUTH", `\x1b[32mUsing ${providerId} account: ${credentials.connectionName}\x1b[0m`);
+
+    const connectionMode = normalizeKeylessMode(credentials.providerSpecificData?.keylessMode);
+    const policy = resolveKeylessPolicy({
+      keylessSupported,
+      hasCredentials: true,
+      requestKeyless,
+      connectionMode
+    });
+    if (policy === "keyless-first" && !keylessTried) {
+      const keylessResult = await tryKeyless();
+      if (keylessResult.success) return keylessResult.response;
+      log.warn("AUTH", `${providerId} keyless request failed (${keylessResult.status}), using API key`);
+    }
 
     const refreshedCredentials = await checkAndRefreshToken(providerId, credentials);
 
@@ -230,6 +281,13 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
       lastError = result.error;
       lastStatus = result.status;
       continue;
+    }
+
+    // Quota/plan exhaustion (432/433) is not an account fallback, so the keyed attempt is final:
+    // retry the same request keyless before surfacing the keyed error.
+    if (policy === "keyed-first" && !keylessTried && shouldFallbackToKeyless(result.status)) {
+      const keylessResult = await tryKeyless();
+      return keylessResult.response;
     }
 
     return result.response;

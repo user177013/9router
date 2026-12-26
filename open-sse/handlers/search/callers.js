@@ -7,6 +7,7 @@
  * @property {string} id
  * @property {string} baseUrl
  * @property {string} [method]
+ * @property {{header: string, value: string}} [keyless] Keyless-tier descriptor; presence enables keyless.
  *
  * @typedef {Object} ContentOptions
  * @property {boolean} [snippet]
@@ -19,6 +20,7 @@
  * @property {string}   searchType
  * @property {number}   maxResults
  * @property {string}   [token]
+ * @property {boolean}  [keyless] Send the provider's keyless header instead of Authorization.
  * @property {string}   [country]
  * @property {string}   [language]
  * @property {string}   [timeRange]
@@ -221,11 +223,18 @@ function buildTavilyRequest(config, params) {
   if (includes.length) body.include_domains = includes;
   if (excludes.length) body.exclude_domains = excludes;
   if (params.country) body.country = params.country;
+  const headers = { "Content-Type": "application/json" };
+  if (params.keyless && config.keyless) {
+    // A Bearer key takes precedence over the keyless header upstream, so never send both.
+    headers[config.keyless.header] = config.keyless.value;
+  } else {
+    headers.Authorization = `Bearer ${params.token}`;
+  }
   return {
     url: resolveBaseUrl(config, params),
     init: {
       method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${params.token}` },
+      headers,
       body: JSON.stringify(body),
     },
   };
@@ -516,13 +525,16 @@ export function buildSearchRequest(provider, params) {
   const builder = BUILDERS[provider.id];
   if (builder) return builder(provider, params);
 
+  const keyless = !!(params.keyless && provider.keyless);
   return {
     url: resolveBaseUrl(provider, params),
     init: {
       method: provider.method || "POST",
       headers: {
         "Content-Type": "application/json",
-        ...(params.token ? { Authorization: `Bearer ${params.token}` } : {}),
+        ...(keyless
+          ? { [provider.keyless.header]: provider.keyless.value }
+          : (params.token ? { Authorization: `Bearer ${params.token}` } : {})),
       },
       body: JSON.stringify({
         query: params.query,

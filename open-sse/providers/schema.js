@@ -40,6 +40,10 @@ import { DEFAULT_RETRY_CONFIG, FETCH_CONNECT_TIMEOUT_MS } from "../config/runtim
  *   searchViaChat:{defaultModel,pricingUrl}, hiddenKinds } — each *Config: {baseUrl,authType,authHeader,
  *   format,defaultModel,models:[{id,name,dimensions?}]}.
  *
+ * searchConfig/fetchConfig.keyless (optional): { header, value } — extra request header that unlocks
+ *   an unauthenticated tier. Present = keyless-capable; requests using it omit Authorization because
+ *   the upstream gives a Bearer key precedence over the keyless header.
+ *
  * imageConfig.modelMap (optional): maps a client-facing model id to a provider-resolved id when
  *   those differ — e.g. the HuggingFace Inference Providers router, where a Hub id like
  *   `black-forest-labs/FLUX.1-schnell` is addressed as `fal-ai/fal-ai/flux/schnell`. A value is

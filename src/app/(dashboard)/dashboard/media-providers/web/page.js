@@ -39,6 +39,13 @@ function ProviderCard({ provider, kind, connections, onToggle, health }) {
         </span>
       );
     }
+    if (total === 0 && providerInfo?.keyless) {
+      return (
+        <span title="Keyless: free, rate-limited access without an API key">
+          <Badge variant="success" size="sm">Keyless</Badge>
+        </span>
+      );
+    }
     if (allDisabled) return <Badge variant="default" size="sm">Disabled</Badge>;
     if (total === 0) return <span className="text-xs text-text-muted">No connections</span>;
     return (

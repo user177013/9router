@@ -11,9 +11,12 @@ describe("no-auth search providers in model selection (#3269)", () => {
     expect(collectModelValues(groups)).toContain("searxng");
   });
 
-  it("keeps credentialed search providers gated on a connection", () => {
+  it("offers keyless providers without a connection but keeps credentialed ones gated", () => {
     const empty = buildModelGroups({ kindFilter: "webSearch", connections: [] });
-    expect(empty.tavily).toBeUndefined();
+    // Tavily's free keyless tier needs no stored credential, so it is offered
+    // even with no connections; genuinely credentialed providers are not.
+    expect(empty.tavily).toBeDefined();
+    expect(empty.exa).toBeUndefined();
 
     const connected = buildModelGroups({
       kindFilter: "webSearch",
@@ -21,6 +24,8 @@ describe("no-auth search providers in model selection (#3269)", () => {
     });
     expect(collectModelValues(connected)).toContain("tavily");
     expect(collectModelValues(connected)).toContain("searxng");
+    // The keyless entry and the connection entry must not duplicate.
+    expect(collectModelValues(connected).filter((value) => value === "tavily")).toEqual(["tavily"]);
   });
 
   it("respects an explicitly deactivated SearXNG connection", () => {

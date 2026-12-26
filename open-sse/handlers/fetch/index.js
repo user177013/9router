@@ -82,6 +82,10 @@ async function readJsonOrText(res) {
 
 /**
  * Main handler.
+ *
+ * Keyless is available only when the provider config carries a `keyless` descriptor;
+ * without one a missing apiKey still sends an unauthenticated request as before.
+ *
  * @param {Object} params
  * @param {string} params.url
  * @param {string} [params.format]
@@ -89,10 +93,11 @@ async function readJsonOrText(res) {
  * @param {string} params.provider
  * @param {Object} [params.providerConfig]
  * @param {Object} [params.credentials]
+ * @param {boolean} [params.keyless] true = force keyless, false = forbid, undefined = auto (when no apiKey)
  * @param {Function} [params.log]
  * @returns {Promise<FetchResult>}
  */
-export async function handleFetchCore({ url, format, maxCharacters, provider, providerConfig, credentials, log }) {
+export async function handleFetchCore({ url, format, maxCharacters, provider, providerConfig, credentials, keyless, log }) {
   if (!url || typeof url !== "string") {
     return { success: false, status: 400, error: "url is required" };
   }
@@ -114,6 +119,8 @@ export async function handleFetchCore({ url, format, maxCharacters, provider, pr
   const apiKey = credentials?.apiKey || credentials?.key || credentials?.token || "";
   const costPerQuery = providerConfig?.costPerQuery ?? null;
   const startedAt = Date.now();
+  const keylessCfg = providerConfig?.keyless;
+  const useKeyless = !!keylessCfg && (keyless === true || (keyless !== false && !apiKey));
 
   try {
     if (provider === "firecrawl") {
@@ -123,7 +130,10 @@ export async function handleFetchCore({ url, format, maxCharacters, provider, pr
       return await runJina({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuery, startedAt });
     }
     if (provider === "tavily") {
-      return await runTavily({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuery, startedAt });
+      return await runTavily({
+        url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuery, startedAt,
+        keyless: useKeyless, keylessConfig: keylessCfg,
+      });
     }
     if (provider === "exa") {
       return await runExa({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuery, startedAt });
@@ -238,14 +248,18 @@ async function runJina({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuer
   };
 }
 
-async function runTavily({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuery, startedAt }) {
+async function runTavily({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQuery, startedAt, keyless, keylessConfig }) {
   const upstreamStart = Date.now();
+  const headers = { "content-type": "application/json" };
+  if (keyless && keylessConfig) {
+    // A Bearer key takes precedence over the keyless header upstream, so never send both.
+    headers[keylessConfig.header] = keylessConfig.value;
+  } else if (apiKey) {
+    headers.authorization = `Bearer ${apiKey}`;
+  }
   const r = await tryFetch("https://api.tavily.com/extract", {
     method: "POST",
-    headers: {
-      "content-type": "application/json",
-      ...(apiKey ? { authorization: `Bearer ${apiKey}` } : {})
-    },
+    headers,
     body: JSON.stringify({ urls: [url], extract_depth: "basic", format: fmt })
   }, timeoutMs);
 
@@ -263,7 +277,7 @@ async function runTavily({ url, fmt, timeoutMs, apiKey, maxCharacters, costPerQu
     success: true,
     data: buildData({
       provider: "tavily", url, title: null, format: fmt, text,
-      costUsd: costPerQuery, responseMs: Date.now() - startedAt, upstreamMs
+      costUsd: keyless ? 0 : costPerQuery, responseMs: Date.now() - startedAt, upstreamMs
     })
   };
 }

@@ -54,6 +54,8 @@ function buildProviderEntry(r) {
     ...(r.regions ? { regions: r.regions, defaultRegion: r.defaultRegion } : {}),
     ...(r.hasProviderSpecificData ? { hasProviderSpecificData: true } : {}),
     ...(r.noAuth ? { noAuth: true } : {}),
+    // Derived from searchConfig/fetchConfig descriptors (kept there, not added to MEDIA_ENTRY_KEYS).
+    ...(r.searchConfig?.keyless || r.fetchConfig?.keyless ? { keyless: true } : {}),
     ...(r.passthroughModels ? { passthroughModels: true } : {}),
     ...(r.hasOAuth ? { hasOAuth: true } : {}),
     ...(r.authModes ? { authModes: r.authModes } : {}),

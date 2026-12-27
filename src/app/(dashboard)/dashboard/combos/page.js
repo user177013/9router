@@ -51,6 +51,7 @@ function normalizeCapEntry(entry) {
 const STRATEGY_OPTIONS = [
   { value: "fallback", label: "Fallback — try in order" },
   { value: "round-robin", label: "Round Robin — rotate" },
+  { value: "random", label: "Random — shuffle" },
   { value: "smart", label: "Smart Router — System One" },
   { value: "fusion", label: "Fusion — panel + judge" },
 ];
@@ -470,6 +471,7 @@ export default function CombosPage() {
               <dl className="flex flex-col gap-2 text-text-muted">
                 <div><dt className="font-semibold text-text-main">Fallback</dt><dd>Tries models in order; next on failure.</dd></div>
                 <div><dt className="font-semibold text-text-main">Round Robin</dt><dd>Rotates models across requests.</dd></div>
+                <div><dt className="font-semibold text-text-main">Random</dt><dd>Shuffles models each request; retries pick another random model.</dd></div>
                 <div><dt className="font-semibold text-text-main">Smart Router</dt><dd>Picks the best model first; Smart Switch, Strict Lock and Per-Turn preserve cache.</dd></div>
                 <div><dt className="font-semibold text-text-main">Fusion</dt><dd>All models in parallel plus a judge; best quality, highest cost.</dd></div>
               </dl>

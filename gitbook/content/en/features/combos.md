@@ -128,7 +128,10 @@ Tries models sequentially in the configured order. The first model is always cal
 ### 2. Round Robin
 Rotates models across incoming requests to distribute load and prevent exhausting a single model's quota. You can configure a sticky limit (calls per model before rotating).
 
-### 3. Smart Router (System One)
+### 3. Random
+Picks combo members in a fresh shuffled order on every request. When a member fails, the next attempt is another randomly-picked (not-yet-tried) member — no duplicates, no repeats. Equivalent to a "Random" proxy feel: load is spread uniformly and no single model is always tried first.
+
+### 4. Smart Router (System One)
 Uses a **System One decision model** (configured under **Media Providers → System One**) to evaluate user prompts and dynamically pick the optimal model before generation begins.
 - **Fail-Open**: If the System One model is unreachable or times out (default 8s), 9Router safely falls back to standard sequential order.
 - **Session Policies (Prompt Cache Retention)**:
@@ -138,7 +141,7 @@ Uses a **System One decision model** (configured under **Media Providers → Sys
   - **Custom Threshold**: Choose your own confidence threshold (50%–95%) required to trigger a model switch.
 - **Resilience**: If the active model rate-limits (429) or fails, the session lock is cleared and standard fallback to the next model executes immediately.
 
-### 4. Fusion
+### 5. Fusion
 Queries all panel models in parallel, then uses a Judge model to synthesize one final high-quality answer. Best for complex reasoning where multiple perspectives are needed.
 
 ---

@@ -238,15 +238,37 @@ function rotateModelsFromIndex(models, currentIndex) {
 }
 
 /**
+ * Fisher-Yates shuffle without mutating the input.
+ * @param {string[]} models - Array of model strings
+ * @param {() => number} [random=Math.random] - Injected for deterministic tests; must return a number in [0, 1)
+ * @returns {string[]} A fresh permutation of `models`
+ */
+function shuffleModels(models, random = Math.random) {
+  const shuffled = [...models];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(random() * (i + 1));
+    [shuffled[i], shuffled[j]] = [shuffled[j], shuffled[i]];
+  }
+  return shuffled;
+}
+
+/**
  * Get rotated model list based on strategy
  * @param {string[]} models - Array of model strings
  * @param {string} comboName - Name of the combo
- * @param {string} strategy - "fallback" or "round-robin"
- * @param {number|string} [stickyLimit=1] - Requests per combo model before switching
- * @returns {string[]} Rotated models array
+ * @param {string} strategy - "fallback", "round-robin", or "random"
+ * @param {number|string} [stickyLimit=1] - Requests per combo model before switching (round-robin only)
+ * @param {() => number} [random=Math.random] - Random source for "random"; stateless, ignores stickyLimit
+ * @returns {string[]} Rotated or shuffled models array
  */
-export function getRotatedModels(models, comboName, strategy, stickyLimit = 1) {
-  if (!models || models.length <= 1 || strategy !== "round-robin") {
+export function getRotatedModels(models, comboName, strategy, stickyLimit = 1, random = Math.random) {
+  if (!models || models.length <= 1) {
+    return models;
+  }
+  if (strategy === "random") {
+    return shuffleModels(models, random);
+  }
+  if (strategy !== "round-robin") {
     return models;
   }
 
@@ -358,7 +380,7 @@ export function isZeroContentResponse(data) {
  * @param {Function} options.handleSingleModel - Function to handle single model: (body, modelStr) => Promise<Response>
  * @param {Object} options.log - Logger object
  * @param {string} [options.comboName] - Name of the combo (for round-robin tracking)
- * @param {string} [options.comboStrategy] - Strategy: "fallback", "round-robin", or "smart"
+ * @param {string} [options.comboStrategy] - Strategy: "fallback", "round-robin", "random", or "smart"
  * @param {number|string} [options.comboStickyLimit=1] - Requests per combo model before switching
  * @param {boolean} [options.autoSwitch=true] - Capability auto-switching
  * @param {Object} [options.comboLookup] - Combo members by name for this request

@@ -139,9 +139,9 @@ function trailingUserItems(arr) {
   return arr.slice(i + 1);
 }
 
-// Detect which capabilities a request needs. Modalities (vision/pdf) are scanned
-// only on the current user turn; "search" is request-wide (lives in tools).
-// Returns a Set of: "vision" | "pdf" | "search".
+// Detect which input capabilities a request needs. Modalities are scanned only on
+// the current user turn. Returns a Set of "vision" | "pdf" | "audioInput" | "videoInput";
+// search auto-switch is disabled (see bottom of function).
 export function detectRequiredCapabilities(body) {
   const required = new Set();
   if (!body || typeof body !== "object") return required;

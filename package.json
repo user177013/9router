@@ -19,6 +19,7 @@
     "start:bun": "bun ./.next/standalone/custom-server.js",
     "warp:setup": "node scripts/warp-setup.mjs",
     "icons:subset": "node scripts/build-icon-font.mjs",
+    "test": "npm --prefix tests test --",
     "cli:pack": "npm --prefix cli run pack:cli",
     "cli:publish": "npm --prefix cli run publish:cli"
   },

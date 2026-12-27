@@ -128,9 +128,10 @@ function describeNetworkFailure({ providerId, err, url, timeoutMs, token }) {
  *
  * @param {object}  options
  * @param {boolean} [options.keyless] true = force keyless, false = forbid, undefined = auto (when no token)
+ * @param {object|null} [options.proxyOptions] provider-level proxy options for stateless traffic
  * @returns {Promise<{success:boolean, status?:number, error?:string, data?:object}>}
  */
-async function tryDedicatedProvider({ provider, providerConfig, body, credentials, log, globalStartTime, keyless: keylessOption }) {
+async function tryDedicatedProvider({ provider, providerConfig, body, credentials, log, globalStartTime, keyless: keylessOption, proxyOptions }) {
   const startTime = Date.now();
   const token = credentials?.apiKey || credentials?.accessToken || undefined;
   const keylessCfg = providerConfig.keyless;
@@ -184,6 +185,7 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
         resp = await fetchPublic(url, { ...init, headers: sanitizeHeaders(init.headers), signal: controller.signal }, {
           trustedOrigins: configuredOrigin(providerConfig),
           maxRedirects: providerConfig.maxRedirects,
+          proxyOptions,
         });
         clearTimeout(timer);
         break;
@@ -253,9 +255,10 @@ async function tryDedicatedProvider({ provider, providerConfig, body, credential
  * @param {object}   [options.providerConfig] Provider's searchConfig (if dedicated)
  * @param {object|null} options.credentials  Provider credentials
  * @param {boolean}  [options.keyless]       Explicit keyless override; falls back to body.provider_options.keyless
+ * @param {object|null} [options.proxyOptions] Provider-level proxy options for stateless traffic
  * @param {object}   [options.log]           Logger
  */
-export async function handleSearchCore({ body, provider, providerConfig, credentials, log, keyless }) {
+export async function handleSearchCore({ body, provider, providerConfig, credentials, log, keyless, proxyOptions }) {
   const globalStartTime = Date.now();
 
   // 1. Sanitize query
@@ -275,7 +278,8 @@ export async function handleSearchCore({ body, provider, providerConfig, credent
       credentials,
       log,
       globalStartTime,
-      keyless: requestedKeyless
+      keyless: requestedKeyless,
+      proxyOptions
     });
   } else if (provider.searchViaChat) {
     result = await handleChatSearch({

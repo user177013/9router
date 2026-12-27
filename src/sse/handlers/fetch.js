@@ -8,6 +8,7 @@ import {
 import { getSettings, getCombos } from "@/lib/localDb";
 import { AI_PROVIDERS, resolveProviderId } from "@/shared/constants/providers.js";
 import { handleFetchCore } from "open-sse/handlers/fetch/index.js";
+import { resolveProviderProxyOptions } from "@/lib/network/connectionProxy";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
@@ -144,6 +145,7 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
   // No-auth fetch path (kept for parity though no current fetch provider sets noAuth)
   if (resolvedProvider.noAuth) {
     log.info("AUTH", `\x1b[32m${providerId} no-auth mode\x1b[0m`);
+    const proxyOptions = await resolveProviderProxyOptions(providerId);
     const result = await handleFetchCore({
       url: targetUrl,
       format,
@@ -151,6 +153,7 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
       provider: resolvedProvider.id,
       providerConfig,
       credentials: null,
+      proxyOptions,
       log
     });
     if (result.success) {
@@ -171,6 +174,7 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
   const tryKeyless = async () => {
     keylessTried = true;
     log.info("AUTH", `${providerId} keyless mode`);
+    const proxyOptions = await resolveProviderProxyOptions(providerId);
     const result = await handleFetchCore({
       url: targetUrl,
       format,
@@ -179,6 +183,7 @@ async function handleSingleProviderFetch(body, providerInput, request, apiKey, s
       providerConfig,
       credentials: null,
       keyless: true,
+      proxyOptions,
       log
     });
     if (result.success) return { success: true, response: keylessJsonResponse(result.data) };

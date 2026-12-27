@@ -165,11 +165,21 @@ export default function MediaProviderDetailPage() {
           <Link href={`/dashboard/providers/${id}`} className="text-primary hover:underline">Manage OAuth connections →</Link>
         </Card>
       ) : (
-        <ConnectionsCard
-          providerId={id}
-          isOAuth={false}
-          loginProviderId={!isCustom && WEB_LOGIN_PROVIDERS.has(id) ? id : null}
-        />
+        <div className="flex flex-col gap-6">
+          {provider.keyless && !provider.noAuth && (
+            <NoAuthProxyCard
+              providerId={id}
+              variant="keyless"
+              title="Keyless access"
+              description="Optionally route keyless requests through a proxy pool to bypass IP-based limits."
+            />
+          )}
+          <ConnectionsCard
+            providerId={id}
+            isOAuth={false}
+            loginProviderId={!isCustom && WEB_LOGIN_PROVIDERS.has(id) ? id : null}
+          />
+        </div>
       )}
 
       {/* Models - hidden for tts/webSearch/webFetch (provider IS the model); custom uses prefix as alias */}

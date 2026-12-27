@@ -1685,6 +1685,17 @@ export default function ProviderDetailPage() {
           {providerId === "opencode" && <OpenCodeFreeIdentityCard />}
         </>
       ) : (
+        <>
+        {/* Keyless providers (e.g. Tavily) still need API-key connections, but
+            keyless traffic ignores them — surface the proxy card alongside. */}
+        {providerInfo?.keyless && (
+          <NoAuthProxyCard
+            providerId={providerId}
+            variant="keyless"
+            title="Keyless access"
+            description="Optionally route keyless requests through a proxy pool to bypass IP-based limits."
+          />
+        )}
         <Card>
           <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <h2 className="text-lg font-semibold">Connections</h2>
@@ -1949,6 +1960,7 @@ export default function ProviderDetailPage() {
             </>
           )}
         </Card>
+        </>
       )}
 
       {/* Per-provider user overrides (custom headers / connect timeout) */}

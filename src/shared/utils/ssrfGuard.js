@@ -215,14 +215,23 @@ function isTrustedOrigin(rawUrl, trustedOrigins) {
 // trustedOrigins exempts deployment-configured endpoints (which may be internal)
 // from the public-only rule; every other hop — including a redirect out of a
 // trusted origin — still goes through the full guard.
-export async function fetchPublic(url, init = {}, { maxRedirects = 5, trustedOrigins = [] } = {}) {
+//
+// When proxyOptions is a non-null object, each hop goes through proxyAwareFetch
+// instead of bare fetch() so provider-level proxy pools (stateless/keyless
+// traffic) are honored. The proxy module is loaded lazily — only on that path —
+// so the no-proxy path keeps its plain global.fetch behavior (and therefore
+// existing tests that stub global.fetch are unaffected by a top-level import).
+export async function fetchPublic(url, init = {}, { maxRedirects = 5, trustedOrigins = [], proxyOptions = null } = {}) {
   const assertAllowed = async (target) => {
     if (!isTrustedOrigin(target, trustedOrigins)) await assertPublicUrlResolved(target);
   };
   await assertAllowed(url);
+  const fetchHop = proxyOptions
+    ? async (target) => (await import("../../../open-sse/utils/proxyFetch.js")).proxyAwareFetch(target, { ...init, redirect: "manual" }, proxyOptions)
+    : (target) => fetch(target, { ...init, redirect: "manual" });
   let currentUrl = url;
   for (let hop = 0; ; hop++) {
-    const res = await fetch(currentUrl, { ...init, redirect: "manual" });
+    const res = await fetchHop(currentUrl);
     const isRedirect = res.status >= 300 && res.status < 400;
     const location = isRedirect ? res.headers.get("location") : null;
     if (!location) return res;

@@ -14,18 +14,20 @@ const STRATEGIES = [
   { value: "random", label: "Random" },
 ];
 
-export default function NoAuthProxyCard({ providerId }) {
+export default function NoAuthProxyCard({ providerId, title, description, variant = "no-auth" }) {
+  const isKeyless = variant === "keyless";
   const [proxyPools, setProxyPools] = useState([]);
   const [proxyPoolId, setProxyPoolId] = useState(NONE_PROXY_POOL_VALUE);
   const [rotateStrategy, setRotateStrategy] = useState("none");
   const [saving, setSaving] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
   const [health, setHealth] = useState(null);
-  const [checking, setChecking] = useState(true);
+  const [checking, setChecking] = useState(!isKeyless);
 
   // Live reachability for providers with an external endpoint (SearXNG).
   // "No authentication required" says nothing about whether the service is up.
   const checkHealth = useCallback(async (force = false) => {
+    if (isKeyless) return;
     setChecking(true);
     try {
       const url = `/api/media-providers/web-status?provider=${encodeURIComponent(providerId)}`;
@@ -39,7 +41,7 @@ export default function NoAuthProxyCard({ providerId }) {
     } finally {
       setChecking(false);
     }
-  }, [providerId]);
+  }, [providerId, isKeyless]);
 
   useEffect(() => {
     checkHealth(false);
@@ -103,16 +105,20 @@ export default function NoAuthProxyCard({ providerId }) {
 
   const reachable = health?.ok === true;
   const unreachable = health && !health.ok;
+  const heading = title || (isKeyless ? "Keyless access" : "No authentication required");
+  const defaultDescription = isKeyless
+    ? "Optionally route keyless requests through a proxy pool to bypass IP-based limits."
+    : "Optionally route requests through a proxy pool to bypass IP-based limits.";
 
   return (
     <Card>
       <div className="flex items-center gap-3 mb-4">
         <div className={`inline-flex items-center justify-center w-10 h-10 rounded-full ${unreachable ? "bg-red-500/10 text-red-500" : "bg-green-500/10 text-green-500"}`}>
-          <span className="material-symbols-outlined text-[20px]">{unreachable ? "link_off" : "lock_open"}</span>
+          <span className="material-symbols-outlined text-[20px]">{unreachable ? "link_off" : isKeyless ? "vpn_key" : "lock_open"}</span>
         </div>
         <div className="flex-1">
           <div className="flex items-center gap-2">
-            <p className="text-sm font-medium">No authentication required</p>
+            <p className="text-sm font-medium">{heading}</p>
             {checking && !health && <Badge variant="default" size="sm">Checking…</Badge>}
             {reachable && <Badge variant="success" size="sm" dot>Reachable</Badge>}
             {unreachable && <Badge variant="error" size="sm" dot>Unreachable</Badge>}
@@ -120,7 +126,7 @@ export default function NoAuthProxyCard({ providerId }) {
           <p className="text-xs text-text-muted">
             {unreachable
               ? (health.hint || health.message || "The configured endpoint did not answer.")
-              : "Optionally route requests through a proxy pool to bypass IP-based limits."}
+              : (description || defaultDescription)}
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -188,4 +194,7 @@ export default function NoAuthProxyCard({ providerId }) {
 
 NoAuthProxyCard.propTypes = {
   providerId: PropTypes.string.isRequired,
+  title: PropTypes.string,
+  description: PropTypes.string,
+  variant: PropTypes.oneOf(["no-auth", "keyless"]),
 };

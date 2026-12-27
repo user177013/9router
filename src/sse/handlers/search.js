@@ -8,6 +8,7 @@ import {
 import { getSettings, getCombos } from "@/lib/localDb";
 import { AI_PROVIDERS, resolveProviderId } from "@/shared/constants/providers.js";
 import { handleSearchCore } from "open-sse/handlers/search/index.js";
+import { resolveProviderProxyOptions } from "@/lib/network/connectionProxy";
 import { errorResponse, unavailableResponse } from "open-sse/utils/error.js";
 import { HTTP_STATUS } from "open-sse/config/runtimeConfig.js";
 import * as log from "../utils/logger.js";
@@ -139,11 +140,13 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
   // No-auth providers (e.g. searxng) bypass credential lookup
   if (resolvedProvider.noAuth) {
     log.info("AUTH", `\x1b[32m${providerId} no-auth mode\x1b[0m`);
+    const proxyOptions = await resolveProviderProxyOptions(providerId);
     const result = await handleSearchCore({
       body: coreBody,
       provider: resolvedProvider,
       providerConfig,
       credentials: null,
+      proxyOptions,
       log
     });
     if (result.success) return result.response;
@@ -156,12 +159,14 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
   // Forced keyless: no credential lookup and no keyed fallback — the client asked for the free tier.
   if (keylessSupported && requestKeyless === true) {
     log.info("AUTH", `${providerId} keyless mode (requested)`);
+    const proxyOptions = await resolveProviderProxyOptions(providerId);
     const result = await handleSearchCore({
       body: coreBody,
       provider: resolvedProvider,
       providerConfig,
       credentials: null,
       keyless: true,
+      proxyOptions,
       log
     });
     return result.response;
@@ -172,15 +177,17 @@ async function handleSingleProviderSearch(body, providerInput, request, apiKey, 
   let lastError = null;
   let lastStatus = null;
   let keylessTried = false;
-  const tryKeyless = () => {
+  const tryKeyless = async () => {
     keylessTried = true;
     log.info("AUTH", `${providerId} keyless mode`);
+    const proxyOptions = await resolveProviderProxyOptions(providerId);
     return handleSearchCore({
       body: coreBody,
       provider: resolvedProvider,
       providerConfig,
       credentials: null,
       keyless: true,
+      proxyOptions,
       log
     });
   };

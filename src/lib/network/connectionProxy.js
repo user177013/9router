@@ -1,4 +1,5 @@
 import { getProxyPoolById } from "@/models";
+import { getSettings, getProxyPools } from "@/lib/localDb";
 
 // Safely normalize any value into a trimmed string.
 function normalizeString(value) {
@@ -216,6 +217,66 @@ export async function resolveConnectionProxyConfig(
       connectionProxyUrl: "",
       connectionNoProxy: "",
 
+      strictProxy: false,
+    };
+  }
+}
+
+/**
+ * Resolve the provider-level proxy config for stateless (keyless / no-auth)
+ * provider traffic, where there is no per-connection proxy override.
+ *
+ * Preconditions: providerId is the resolved provider id (aliases already
+ * applied by the caller); settings.providerStrategies[providerId] may carry a
+ * pinned proxyPoolId and/or a rotateStrategy.
+ * Postconditions: always resolves (never rejects) to a proxyAwareFetch-shaped
+ * options object; a missing or invalid pool, or a settings/pool read failure,
+ * degrades to the direct (disabled) config and logs the failure.
+ * Side effects: advances the in-memory round-robin rotation state when
+ * rotateStrategy is round-robin. getProxyPools is only touched when a
+ * rotation strategy is active, so callers with no configured strategy do not
+ * need pool access.
+ *
+ * Rotation re-picks among all active pools carrying a proxyUrl (not just the
+ * pinned one): a pinned pool may have been deleted while the strategy stayed
+ * set, and rotating through a stale pin would keep leaking the direct IP.
+ */
+export async function resolveProviderProxyOptions(providerId) {
+  try {
+    const settings = await getSettings();
+    const override = (settings?.providerStrategies || {})[providerId] || {};
+    const strategy = override.rotateStrategy || "none";
+    let pickedId = override.proxyPoolId || null;
+
+    if (strategy !== "none") {
+      const allPools = await getProxyPools({ isActive: true });
+      const poolIds = (allPools || []).filter((p) => p.proxyUrl).map((p) => p.id);
+      pickedId = pickProxyPoolId(poolIds, strategy, providerId);
+    }
+
+    const resolved = await resolveConnectionProxyConfig({ proxyPoolId: pickedId || "" });
+
+    return {
+      source: resolved.source,
+      proxyPoolId: resolved.proxyPoolId || null,
+      connectionProxyEnabled: resolved.connectionProxyEnabled === true,
+      connectionProxyUrl: resolved.connectionProxyUrl || "",
+      connectionNoProxy: resolved.connectionNoProxy || "",
+      vercelRelayUrl: resolved.vercelRelayUrl || "",
+      strictProxy: resolved.strictProxy === true,
+    };
+  } catch (error) {
+    console.error(
+      "[resolveProviderProxyOptions] Failed to resolve provider proxy config:",
+      error
+    );
+    return {
+      source: "none",
+      proxyPoolId: null,
+      connectionProxyEnabled: false,
+      connectionProxyUrl: "",
+      connectionNoProxy: "",
+      vercelRelayUrl: "",
       strictProxy: false,
     };
   }

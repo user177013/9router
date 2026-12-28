@@ -257,14 +257,15 @@ function createEntity() {
     pending: 0,
     errorClasses: {},
     lastError: null,
-    lastSeen: null,
+    lastSuccess: null,
+    lastFailure: null,
     latencies: [],
   };
 }
 
-function markSeen(entity, timestamp) {
-  if (timestamp && (!entity.lastSeen || timestamp > entity.lastSeen)) {
-    entity.lastSeen = timestamp;
+function markLatest(entity, field, timestamp) {
+  if (timestamp && (!entity[field] || timestamp > entity[field])) {
+    entity[field] = timestamp;
   }
 }
 
@@ -282,7 +283,8 @@ function finalizeEntity(entity) {
     errorClasses: entity.errorClasses,
     topError: topErrorClass(entity.errorClasses),
     lastError: entity.lastError,
-    lastSeen: entity.lastSeen,
+    lastSuccess: entity.lastSuccess,
+    lastFailure: entity.lastFailure,
     avgLatencyMs: latencies.length ? Math.round(totalLatency / latencies.length) : null,
     p95LatencyMs: percentile(latencies, 95),
   };
@@ -341,8 +343,6 @@ export function aggregateRequestHealth(rows = [], { window: windowMeta = null, r
     const classified = classifyRequestRow(row);
     const providerEntity = ensureProvider(provider);
     const modelEntity = ensureModel(provider, model);
-    markSeen(providerEntity, ts);
-    markSeen(modelEntity, ts);
 
     if (classified.outcome === "ignored") {
       ignored += 1;
@@ -364,6 +364,8 @@ export function aggregateRequestHealth(rows = [], { window: windowMeta = null, r
       successes += 1;
       providerEntity.successes += 1;
       modelEntity.successes += 1;
+      markLatest(providerEntity, "lastSuccess", ts);
+      markLatest(modelEntity, "lastSuccess", ts);
       const latency = toLatency(row?.latencyMs);
       if (latency != null) {
         providerEntity.latencies.push(latency);
@@ -375,6 +377,8 @@ export function aggregateRequestHealth(rows = [], { window: windowMeta = null, r
     failures += 1;
     providerEntity.failures += 1;
     modelEntity.failures += 1;
+    markLatest(providerEntity, "lastFailure", ts);
+    markLatest(modelEntity, "lastFailure", ts);
     providerEntity.errorClasses[classified.errorClass] = (providerEntity.errorClasses[classified.errorClass] || 0) + 1;
     modelEntity.errorClasses[classified.errorClass] = (modelEntity.errorClasses[classified.errorClass] || 0) + 1;
 
@@ -389,11 +393,11 @@ export function aggregateRequestHealth(rows = [], { window: windowMeta = null, r
 
     let classEntry = classMap.get(classified.errorClass);
     if (!classEntry) {
-      classEntry = { key: classified.errorClass, count: 0, lastSeen: null, sample: null };
+      classEntry = { key: classified.errorClass, count: 0, lastFailure: null, sample: null };
       classMap.set(classified.errorClass, classEntry);
     }
     classEntry.count += 1;
-    markSeen(classEntry, ts);
+    markLatest(classEntry, "lastFailure", ts);
     if (classified.errorText && (!classEntry.sample || (ts && ts >= (classEntry.sample.timestamp || "")))) {
       classEntry.sample = failure;
     }
@@ -424,7 +428,7 @@ export function aggregateRequestHealth(rows = [], { window: windowMeta = null, r
         hint: meta.hint,
         count: entry.count,
         share: failures ? entry.count / failures : 0,
-        lastSeen: entry.lastSeen,
+        lastFailure: entry.lastFailure,
         sample: entry.sample,
       };
     })

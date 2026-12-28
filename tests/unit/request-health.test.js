@@ -114,6 +114,34 @@ describe("aggregateRequestHealth", () => {
     expect(claude.pending).toBe(1);
   });
 
+  it("tracks last success and last failure separately, ignoring aborts and pending rows", () => {
+    const health = aggregateRequestHealth(rows);
+    const openai = health.providers.find((p) => p.provider === "openai");
+    expect(openai.lastSuccess).toBe("2026-12-24T00:02:00.000Z");
+    expect(openai.lastFailure).toBe("2026-12-24T00:03:00.000Z");
+
+    // Aborted/pending rows at 00:06/00:07 must not advance either timestamp.
+    const claude = health.providers.find((p) => p.provider === "claude");
+    expect(claude.lastSuccess).toBe("2026-12-24T00:04:00.000Z");
+    expect(claude.lastFailure).toBe("2026-12-24T00:05:00.000Z");
+
+    const openaiModel = health.models.find((m) => m.provider === "openai" && m.model === "gpt-5");
+    expect(openaiModel.lastSuccess).toBe("2026-12-24T00:02:00.000Z");
+    expect(openaiModel.lastFailure).toBe("2026-12-24T00:03:00.000Z");
+
+    const rateLimit = health.errorClasses.find((c) => c.key === "rate_limit");
+    expect(rateLimit.lastFailure).toBe("2026-12-24T00:03:00.000Z");
+  });
+
+  it("leaves lastSuccess/lastFailure null when only aborts or pending rows exist", () => {
+    const health = aggregateRequestHealth([
+      { timestamp: "2026-12-24T00:00:00.000Z", provider: "x", model: "m", status: "aborted", errorText: "client_disconnected" },
+      { timestamp: "2026-12-24T00:01:00.000Z", provider: "x", model: "m", status: "streaming" },
+    ]);
+    expect(health.providers[0].lastSuccess).toBeNull();
+    expect(health.providers[0].lastFailure).toBeNull();
+  });
+
   it("sorts providers by lowest success rate, keeping low-sample providers last", () => {
     const rowsFor = (provider, successes, failures) => [
       ...Array.from({ length: successes }, () => ({

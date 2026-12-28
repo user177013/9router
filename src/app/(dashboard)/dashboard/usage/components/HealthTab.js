@@ -418,7 +418,7 @@ export default function HealthTab({ period = "7d" }) {
               <SortToggle value={sortMode} onChange={setSortMode} />
             </div>
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[780px] text-left text-sm tabular-nums">
+              <table className="w-full min-w-[900px] text-left text-sm tabular-nums">
                 <thead className="bg-[var(--lg-pane-tint)] text-[11px] uppercase tracking-wide text-text-muted">
                   <tr>
                     <th className="px-4 py-2 font-medium">Provider</th>
@@ -426,7 +426,8 @@ export default function HealthTab({ period = "7d" }) {
                     <th className="px-4 py-2 font-medium">Success</th>
                     <th className="px-4 py-2 text-right font-medium">p95</th>
                     <th className="px-4 py-2 font-medium">Top failure</th>
-                    <th className="px-4 py-2 text-right font-medium">Last seen</th>
+                    <th className="whitespace-nowrap px-4 py-2 text-right font-medium">Last success</th>
+                    <th className="whitespace-nowrap px-4 py-2 text-right font-medium">Last failure</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-border-subtle">
@@ -458,7 +459,18 @@ export default function HealthTab({ period = "7d" }) {
                           <span className="text-text-muted">—</span>
                         )}
                       </td>
-                      <td className="px-4 py-2.5 text-right text-text-muted">{fmtAgo(entry.lastSeen)}</td>
+                      <td
+                        className="whitespace-nowrap px-4 py-2.5 text-right text-text-muted"
+                        title={entry.lastSuccess ? fmtDateTime(entry.lastSuccess) : undefined}
+                      >
+                        {fmtAgo(entry.lastSuccess)}
+                      </td>
+                      <td
+                        className="whitespace-nowrap px-4 py-2.5 text-right text-text-muted"
+                        title={entry.lastFailure ? fmtDateTime(entry.lastFailure) : undefined}
+                      >
+                        {fmtAgo(entry.lastFailure)}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -556,7 +568,12 @@ export default function HealthTab({ period = "7d" }) {
                         </div>
                         <p className="mt-0.5 flex items-baseline justify-between gap-2 text-[11px] text-text-muted">
                           <span className="min-w-0">{item.hint}</span>
-                          <span className="shrink-0 tabular-nums">{fmtAgo(item.lastSeen)}</span>
+                          <span
+                            className="shrink-0 tabular-nums"
+                            title={item.lastFailure ? fmtDateTime(item.lastFailure) : undefined}
+                          >
+                            {fmtAgo(item.lastFailure)}
+                          </span>
                         </p>
                         <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-surface-2">
                           <div

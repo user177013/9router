@@ -38,7 +38,7 @@ function normalizeProxyPoolUpdate(body = {}) {
   }
 
   if (Object.prototype.hasOwnProperty.call(body, "type")) {
-    const validTypes = ["http", "vercel", "cloudflare", "deno", "netlify", "warp"];
+    const validTypes = ["http", "vercel", "cloudflare", "deno", "netlify", "warp", "tor"];
     updates.type = validTypes.includes(body?.type) ? body.type : "http";
   }
 

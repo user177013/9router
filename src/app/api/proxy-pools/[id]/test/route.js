@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { getProxyPoolById, updateProxyPool } from "@/models";
 import { testProxyUrl } from "@/lib/network/proxyTest";
 import { isWarpTransportError } from "@/lib/warp/diagnostics.js";
+import { isTorTransportError } from "@/lib/tor/diagnostics.js";
 import { fetch as undiciFetch } from "undici";
 
 async function testVercelRelay(relayUrl, timeoutMs = 10000) {
@@ -62,6 +63,19 @@ export async function POST(request, { params }) {
       } catch (e) {
         console.error(`[proxy-pool-test] WARP engine start failed: ${e?.message || e}`);
       }
+    } else if (proxyPool.type === "tor") {
+      // Same marker pattern: the engine owns the live HTTPTunnelPort; testing
+      // the stored URL would dial a port the engine may not be listening on.
+      const { ensureStarted, getActiveTorUrl, getStatus } = await import("@/lib/tor");
+      try {
+        if (await ensureStarted()) {
+          testProxyUrlValue = getActiveTorUrl();
+        } else {
+          console.error(`[proxy-pool-test] Tor engine not running: ${getStatus()?.lastError || "tunnel not ready"}`);
+        }
+      } catch (e) {
+        console.error(`[proxy-pool-test] Tor engine start failed: ${e?.message || e}`);
+      }
     }
     let result = proxyPool.type === "vercel" || proxyPool.type === "cloudflare" || proxyPool.type === "deno" || proxyPool.type === "netlify"
       ? await testVercelRelay(testProxyUrlValue)
@@ -81,6 +95,14 @@ export async function POST(request, { params }) {
       healed = await healWarpAfterTransportFailure(getActiveWarpPort());
       if (healed) {
         result = await testProxyUrl({ proxyUrl: getActiveWarpUrl() });
+      }
+    }
+    if (proxyPool.type === "tor" && !result.ok
+      && (result.error === "Proxy test timed out" || isTorTransportError({ message: result.error }))) {
+      const { healTorAfterTransportFailure, getActiveTorPort, getActiveTorUrl } = await import("@/lib/tor");
+      healed = await healTorAfterTransportFailure(getActiveTorPort());
+      if (healed) {
+        result = await testProxyUrl({ proxyUrl: getActiveTorUrl() });
       }
     }
     const now = new Date().toISOString();

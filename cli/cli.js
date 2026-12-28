@@ -105,6 +105,21 @@ if (args[0] === "warp") {
   return;
 }
 
+if (args[0] === "tor") {
+  if (args[1] !== "setup") {
+    console.error("Usage: 9router tor setup");
+    process.exit(1);
+  }
+  const { run } = require("./src/cli/commands/torSetup");
+  run(args.slice(2))
+    .then((code) => process.exit(code))
+    .catch((err) => {
+      console.error(`❌ ${err?.message || err}`);
+      process.exit(1);
+    });
+  return;
+}
+
 // `9router connect <url>` configures local CLI tools against a remote server, and
 // `9router show` prints what they're currently set to — no local server, no
 // runtime deps. Usable via `npx 9router …`.
@@ -219,6 +234,8 @@ Commands:
                       Generate a Grok Imagine video via the running gateway
                       (see: ${APP_NAME} xai video --help)
   warp setup          Install WARP helper binaries (auto-downloaded on first use;
+                      run this only if auto-install fails)
+  tor setup           Install the Tor Expert Bundle (auto-downloaded on first use;
                       run this only if auto-install fails)
 `);
     process.exit(0);

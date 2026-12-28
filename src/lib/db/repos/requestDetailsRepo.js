@@ -270,7 +270,7 @@ export async function getRequestHealth({ period = "7d", provider = null, model =
 
   // Overall retained window (unfiltered) so the UI can state coverage even when
   // a provider/model filter narrows the rows below.
-  const baseWhere = "provider IS NOT NULL AND provider != 'warp'";
+  const baseWhere = "provider IS NOT NULL AND provider != 'warp' AND provider != 'tor'";
   const windowRow = db.get(
     `SELECT MIN(timestamp) AS minTs, MAX(timestamp) AS maxTs, COUNT(*) AS count FROM requestDetails WHERE ${baseWhere}`
   );

@@ -35,6 +35,7 @@ import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
 import { maybeHopRetry, activeWarpPortFor, acquireWarpPort, releaseWarpPort, isWarpTransportError, logWarpDiagnostic, healWarpAfterTransportFailure } from "@/lib/warp";
+import { maybeTorHopRetry, activeTorPortFor, isTorTransportError, logTorDiagnostic, healTorAfterTransportFailure } from "@/lib/tor";
 import { detectClientTool } from "open-sse/utils/clientDetector.js";
 import { CLAUDE_COMPACT_HEADER, CLAUDE_COMPACT_TRIGGERS, isValidClaudeCompactModel } from "@/shared/constants/cliTools.js";
 
@@ -313,6 +314,7 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
   let lastStatus = null;
   let lastHeaders = null;
   let warpHops = 0;
+  let torHops = 0;
 
   while (true) {
     const credentials = await getProviderCredentials(provider, excludeConnectionIds, model, { requestedModel: requestedModel || model });
@@ -356,6 +358,9 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
     // released immediately on any retry/fallback (the attempt is already done).
     const warpPort = await activeWarpPortFor(credentials);
     if (warpPort) acquireWarpPort(warpPort);
+    // Tor needs no blue-green refcount: SIGNAL NEWNYM leaves open streams on
+    // their old circuit, so a single tunnel port serves every attempt.
+    const torPort = warpPort ? null : await activeTorPortFor(credentials);
     const result = await handleChatCore({
       body: { ...body, model: `${provider}/${model}` },
       modelInfo: { provider, model },
@@ -404,7 +409,13 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
           upstreamProvider: provider,
           upstreamModel: model,
         })
-        : undefined,
+        : torPort
+          ? (error) => logTorDiagnostic("PROXY_FETCH", error, {
+            port: torPort,
+            upstreamProvider: provider,
+            upstreamModel: model,
+          })
+          : undefined,
       onRequestSuccess: async () => {
         await clearAccountError(credentials.connectionId, credentials, model);
         // "Consecutive" strikes: a success clears the breaker for this pair.
@@ -429,11 +440,28 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
       void healWarpAfterTransportFailure(warpPort);
     }
 
+    if (torPort && isTorTransportError(result.error)) {
+      logTorDiagnostic("REQUEST_TRANSPORT", result.error, {
+        port: torPort,
+        upstreamProvider: provider,
+        upstreamModel: model,
+        upstreamStatus: result.status,
+      });
+      void healTorAfterTransportFailure(torPort);
+    }
+
     // WARP hop: rotate the egress identity and retry the same connection
     // before locking the account / moving to the next one.
     if (await maybeHopRetry(credentials, result, warpHops)) {
       releaseWarpPort(warpPort);
       warpHops += 1;
+      continue;
+    }
+
+    // Tor hop: best-effort circuit rotation on the same connection before
+    // locking the account. NEWNYM is cheap and never disturbs an open stream.
+    if (await maybeTorHopRetry(credentials, result, torHops)) {
+      torHops += 1;
       continue;
     }
 

@@ -88,6 +88,20 @@ That's it! Start coding with FREE AI models.
 
 **Dashboard**: `http://localhost:20128/dashboard`
 
+### Tor
+
+A local `tor` daemon is started on first use of a **Tor** proxy pool — no setup step needed when you already have a system `tor` (apt / brew / snap) or on platforms with a Tor Expert Bundle (Windows/macOS/Linux). The server auto-downloads the pinned Expert Bundle into the data dir, verifies its SHA-256 against dist.torproject.org's published checksums, and starts `tor` with an HTTP CONNECT tunnel on `127.0.0.1:42911` and a control port on `127.0.0.1:42912`.
+
+If auto-install fails (offline host, or an architecture with no Expert Bundle — e.g. Windows arm64), install it manually once on the machine running 9Router:
+
+```bash
+9router tor setup         # or: npx 9router tor setup
+```
+
+From a source checkout, `npm run tor:setup` does the same. Then create a Tor pool in Dashboard → Proxy Pools; the first request starts the tunnel. Auto Hop rotates circuits with `SIGNAL NEWNYM` on a rate limit (best effort — Tor exits are public and may still be blocked by Cloudflare-fronted APIs). The pool row also has a **New circuit** button and a **Reconnect** button that restarts the daemon.
+
+The Tor engine is separate from WARP; both pool types can coexist so users can choose per connection.
+
 ### Cloudflare WARP
 
 WARP helper binaries (`wgcf` + `wireproxy`) are **auto-downloaded on first use** of a WARP proxy pool — no setup step needed on Windows, macOS, or Linux. The server fetches the latest release assets into the data dir and starts the tunnel.

@@ -109,6 +109,9 @@ export async function resolveConnectionProxyConfig(
          * cutover) — after a hop the active port differs from the stored URL.
          * Boot lazily on first use; failure falls through to the standard
          * branch (strictProxy decides whether that leaks direct).
+         *
+         * Tor pools are the same marker pattern: the engine owns a single
+         * fixed HTTPTunnelPort, so resolve via the engine's live URL.
          */
         let effectiveProxyUrl = proxyUrl;
         if (proxyPool.type === "warp") {
@@ -123,6 +126,17 @@ export async function resolveConnectionProxyConfig(
             }
           } catch (e) {
             console.error(`[connectionProxy] WARP engine start failed: ${e?.message || e}`);
+          }
+        } else if (proxyPool.type === "tor") {
+          try {
+            const { ensureStarted, getActiveTorUrl, getStatus } = await import("@/lib/tor");
+            if (await ensureStarted()) {
+              effectiveProxyUrl = getActiveTorUrl();
+            } else {
+              console.error(`[connectionProxy] Tor engine not running: ${getStatus()?.lastError || "tunnel not ready"}`);
+            }
+          } catch (e) {
+            console.error(`[connectionProxy] Tor engine start failed: ${e?.message || e}`);
           }
         }
 
@@ -148,10 +162,11 @@ export async function resolveConnectionProxyConfig(
         }
 
         /**
-         * Standard proxy pool (and WARP, which routes through its live slot)
+         * Standard proxy pool (and WARP/Tor, which route through the engine's
+         * live tunnel URL)
          */
         return {
-          source: proxyPool.type === "warp" ? "warp" : "pool",
+          source: proxyPool.type === "warp" || proxyPool.type === "tor" ? proxyPool.type : "pool",
 
           proxyPoolId,
           proxyPool,

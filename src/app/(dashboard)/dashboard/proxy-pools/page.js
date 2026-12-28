@@ -60,6 +60,9 @@ export default function ProxyPoolsPage() {
   const [confirmState, setConfirmState] = useState(null);
   const [warpStatus, setWarpStatus] = useState(null);
   const [hopping, setHopping] = useState(false);
+  const [torStatus, setTorStatus] = useState(null);
+  const [torHopping, setTorHopping] = useState(false);
+  const [torReconnecting, setTorReconnecting] = useState(false);
   const relayMenuRef = useRef(null);
   const selectionAnchorRef = useRef(null);
   const notify = useNotificationStore();
@@ -103,6 +106,11 @@ export default function ProxyPoolsPage() {
     [proxyPools]
   );
 
+  const hasTorPool = useMemo(
+    () => proxyPools.some((p) => p.type === "tor"),
+    [proxyPools]
+  );
+
   const fetchWarpStatus = useCallback(async () => {
     try {
       const res = await fetch("/api/warp/status", { cache: "no-store" });
@@ -122,6 +130,64 @@ export default function ProxyPoolsPage() {
       clearInterval(timer);
     };
   }, [hasWarpPool, fetchWarpStatus]);
+
+  const fetchTorStatus = useCallback(async () => {
+    try {
+      const res = await fetch("/api/tor/status", { cache: "no-store" });
+      const data = await res.json();
+      if (res.ok) setTorStatus(data.status || null);
+    } catch {
+      // engine endpoints are best-effort UI sugar
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!hasTorPool) return;
+    const initialFetch = setTimeout(fetchTorStatus, 0);
+    const timer = setInterval(fetchTorStatus, 10000);
+    return () => {
+      clearTimeout(initialFetch);
+      clearInterval(timer);
+    };
+  }, [hasTorPool, fetchTorStatus]);
+
+  const handleTorHop = async () => {
+    setTorHopping(true);
+    try {
+      const res = await fetch("/api/tor/hop", { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        notify.success(data.ip ? `New Tor circuit: ${data.ip}` : "New Tor circuit requested");
+      } else {
+        notify.error(data.error || "Tor hop failed");
+      }
+      await fetchTorStatus();
+    } catch (error) {
+      console.log("Error hopping Tor:", error);
+      notify.error("Tor hop failed");
+    } finally {
+      setTorHopping(false);
+    }
+  };
+
+  const handleTorReconnect = async () => {
+    setTorReconnecting(true);
+    try {
+      const res = await fetch("/api/tor/reconnect", { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        notify.success(data.ip ? `Tor reconnected: ${data.ip}` : "Tor reconnected");
+      } else {
+        notify.error(data.error || "Tor reconnect failed");
+      }
+      await fetchTorStatus();
+    } catch (error) {
+      console.log("Error reconnecting Tor:", error);
+      notify.error("Tor reconnect failed");
+    } finally {
+      setTorReconnecting(false);
+    }
+  };
 
   const handleHop = async () => {
     setHopping(true);
@@ -166,6 +232,20 @@ export default function ProxyPoolsPage() {
       proxyUrl: "http://127.0.0.1:42901",
       strictProxy: true,
       type: "warp",
+      autoHop: true,
+      maxHops: 3,
+    }));
+    setShowFormModal(true);
+  };
+
+  const openTorModal = () => {
+    resetForm();
+    setFormData((prev) => ({
+      ...prev,
+      name: "Tor",
+      proxyUrl: "http://127.0.0.1:42911",
+      strictProxy: true,
+      type: "tor",
       autoHop: true,
       maxHops: 3,
     }));
@@ -776,6 +856,9 @@ export default function ProxyPoolsPage() {
           <Button size="sm" variant="secondary" icon="swap_horiz" onClick={openWarpModal}>
             WARP
           </Button>
+          <Button size="sm" variant="secondary" icon="security" onClick={openTorModal}>
+            Tor
+          </Button>
           <Button size="sm" icon="add" onClick={openCreateModal}>Add Proxy Pool</Button>
         </div>
       </div>
@@ -895,6 +978,9 @@ export default function ProxyPoolsPage() {
                     {pool.type === "warp" && (
                       <Badge variant="warning" size="sm">warp hop</Badge>
                     )}
+                    {pool.type === "tor" && (
+                      <Badge variant="info" size="sm">tor circuit</Badge>
+                    )}
                     <Badge variant="default" size="sm">
                       {pool.boundConnectionCount || 0} bound
                     </Badge>
@@ -907,6 +993,12 @@ export default function ProxyPoolsPage() {
                     <p className="text-xs text-text-muted truncate">
                       WARP: {warpStatus.running ? "running" : "stopped"} · egress {warpStatus.lastIp || "…"} · {warpStatus.hops} hops
                       {warpStatus.lastError ? ` · ${warpStatus.lastError}` : ""}
+                    </p>
+                  )}
+                  {pool.type === "tor" && torStatus && (
+                    <p className="text-xs text-text-muted truncate">
+                      Tor: {torStatus.running ? "running" : "stopped"} · egress {torStatus.lastIp || "…"} · {torStatus.hops} hops
+                      {torStatus.lastError ? ` · ${torStatus.lastError}` : ""}
                     </p>
                   )}
                   <p className="text-[11px] text-text-muted mt-1">
@@ -931,6 +1023,36 @@ export default function ProxyPoolsPage() {
                                           {hopping ? "progress_activity" : "swap_horiz"}
                                         </span>
                                       </button>
+                                    )}
+                                    {pool.type === "tor" && (
+                                      <>
+                                        <button
+                                          onClick={handleTorHop}
+                                          className="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
+                                          title="New circuit (SIGNAL NEWNYM)"
+                                          disabled={torHopping}
+                                        >
+                                          <span
+                                            className="material-symbols-outlined text-[18px]"
+                                            style={torHopping ? { animation: "spin 1s linear infinite" } : undefined}
+                                          >
+                                            {torHopping ? "progress_activity" : "swap_horiz"}
+                                          </span>
+                                        </button>
+                                        <button
+                                          onClick={handleTorReconnect}
+                                          className="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
+                                          title="Reconnect Tor"
+                                          disabled={torReconnecting}
+                                        >
+                                          <span
+                                            className="material-symbols-outlined text-[18px]"
+                                            style={torReconnecting ? { animation: "spin 1s linear infinite" } : undefined}
+                                          >
+                                            {torReconnecting ? "progress_activity" : "restart_alt"}
+                                          </span>
+                                        </button>
+                                      </>
                                     )}
                                     <Toggle
                                       size="sm"
@@ -1306,6 +1428,31 @@ export default function ProxyPoolsPage() {
                 onChange={(e) => setFormData((prev) => ({ ...prev, maxHops: e.target.value }))}
                 placeholder="3"
                 hint="How many identity rotations a request may use. Helper binaries are auto-downloaded on first use; if that fails, run 9router warp setup manually."
+              />
+            </>
+          )}
+
+          {formData.type === "tor" && (
+            <>
+              <div className="flex flex-col gap-3 rounded-lg border border-primary/30 bg-primary/5 p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="font-medium text-sm">Auto Circuit</p>
+                  <p className="text-xs text-text-muted">
+                    When a request hits a rate limit, request fresh Tor circuits (SIGNAL NEWNYM) and retry before falling back. Best effort — exits are public and may still be blocked.
+                  </p>
+                </div>
+                <Toggle
+                  checked={formData.autoHop !== false}
+                  onChange={() => setFormData((prev) => ({ ...prev, autoHop: prev.autoHop === false }))}
+                  disabled={saving}
+                />
+              </div>
+              <Input
+                label="Max Hops (per request)"
+                value={String(formData.maxHops)}
+                onChange={(e) => setFormData((prev) => ({ ...prev, maxHops: e.target.value }))}
+                placeholder="3"
+                hint="How many circuit rotations a request may use. The Tor Expert Bundle is auto-downloaded on first use; if that fails, run 9router tor setup manually."
               />
             </>
           )}

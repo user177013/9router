@@ -168,6 +168,40 @@ export async function saveRequestDetail(detail, { force = false } = {}) {
   }
 }
 
+// A successful ("200") row is called empty when it produced no usage at all and
+// its response carries only the placeholder the streaming handler writes for a
+// stream that yielded nothing. Errors, aborts, in-flight streams, truncated
+// payloads, and rows with real content/thinking stay visible under nonEmpty.
+const EMPTY_SUCCESS_SQL = `
+  status IN ('success', 'ok', 'completed')
+  AND json_type(data, '$.response') = 'object'
+  AND COALESCE(json_extract(data, '$.response._truncated'), 0) = 0
+  AND COALESCE(json_extract(data, '$.tokens.prompt_tokens'), 0) = 0
+  AND COALESCE(json_extract(data, '$.tokens.input_tokens'), 0) = 0
+  AND COALESCE(json_extract(data, '$.tokens.cached_tokens'), 0) = 0
+  AND COALESCE(json_extract(data, '$.tokens.cache_read_input_tokens'), 0) = 0
+  AND COALESCE(json_extract(data, '$.tokens.completion_tokens'), 0) = 0
+  AND COALESCE(json_extract(data, '$.tokens.output_tokens'), 0) = 0
+  AND COALESCE(json_extract(data, '$.tokens.cache_creation_input_tokens'), 0) = 0
+  AND COALESCE(TRIM(json_extract(data, '$.response.content')), '') IN ('', '[Empty streaming response]', '[No content]')
+  AND COALESCE(TRIM(json_extract(data, '$.response.thinking')), '') = ''
+  AND COALESCE(TRIM(json_extract(data, '$.response.error')), '') = ''
+`;
+
+// Nested CASE guarantees json_extract never runs on malformed JSON, regardless
+// of how the query planner orders predicates. Corrupt rows stay visible.
+const NON_EMPTY_SQL = `(CASE WHEN json_valid(data) THEN (CASE WHEN ${EMPTY_SUCCESS_SQL} THEN 0 ELSE 1 END) ELSE 1 END) = 1`;
+
+/**
+ * Paginated request-detail log, newest first.
+ *
+ * Preconditions: page >= 1; pageSize >= 1; startDate/endDate (when given) are
+ *   valid date strings; nonEmpty (when true) excludes empty-success rows.
+ * Postconditions: returns { details, pagination } with totalItems counting the
+ *   filtered rows and details holding parsed data columns for the page.
+ * Errors: invalid date strings throw RangeError from toISOString(); the API
+ *   route catches that and returns 500.
+ */
 export async function getRequestDetails(filter = {}) {
   const db = await getAdapter();
   const conds = [];
@@ -179,6 +213,7 @@ export async function getRequestDetails(filter = {}) {
   if (filter.status) { conds.push("status = ?"); params.push(filter.status); }
   if (filter.startDate) { conds.push("timestamp >= ?"); params.push(new Date(filter.startDate).toISOString()); }
   if (filter.endDate) { conds.push("timestamp <= ?"); params.push(new Date(filter.endDate).toISOString()); }
+  if (filter.nonEmpty) { conds.push(NON_EMPTY_SQL); }
 
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
   const cntRow = db.get(`SELECT COUNT(*) as c FROM requestDetails ${where}`, params);

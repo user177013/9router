@@ -6,6 +6,7 @@ import Card from "@/shared/components/Card";
 import Button from "@/shared/components/Button";
 import Drawer from "@/shared/components/Drawer";
 import Pagination from "@/shared/components/Pagination";
+import Toggle from "@/shared/components/Toggle";
 import { cn } from "@/shared/utils/cn";
 import { AI_PROVIDERS, getProviderByAlias } from "@/shared/constants/providers";
 import { getInputTokens, getOutputTokens, getCachedTokens, getCacheCreationTokens } from "./tokenDisplay";
@@ -106,7 +107,8 @@ export default function RequestDetailsTab() {
     model: searchParams.get("model") || "",
     status: searchParams.get("status") || "",
     startDate: "",
-    endDate: ""
+    endDate: "",
+    nonEmpty: false
   }));
 
   const fetchProviders = useCallback(async () => {
@@ -134,6 +136,7 @@ export default function RequestDetailsTab() {
       if (filters.status) params.append("status", filters.status);
       if (filters.startDate) params.append("startDate", filters.startDate);
       if (filters.endDate) params.append("endDate", filters.endDate);
+      if (filters.nonEmpty) params.append("nonEmpty", "1");
 
       const res = await fetch(`/api/usage/request-details?${params}`);
       const data = await res.json();
@@ -168,8 +171,16 @@ export default function RequestDetailsTab() {
     setPagination(prev => ({ ...prev, pageSize: newPageSize, page: 1 }));
   };
 
+  // Narrowing the result set must return to page 1, otherwise a filter applied
+  // while on a later page can land on an out-of-range page and look empty.
+  const updateFilter = (key, value) => {
+    setFilters(prev => ({ ...prev, [key]: value }));
+    setPagination(prev => (prev.page === 1 ? prev : { ...prev, page: 1 }));
+  };
+
   const handleClearFilters = () => {
-    setFilters({ provider: "", model: "", status: "", startDate: "", endDate: "" });
+    setFilters({ provider: "", model: "", status: "", startDate: "", endDate: "", nonEmpty: false });
+    setPagination(prev => (prev.page === 1 ? prev : { ...prev, page: 1 }));
   };
 
   return (
@@ -181,7 +192,7 @@ export default function RequestDetailsTab() {
             <select
               id="provider-filter"
               value={filters.provider}
-              onChange={(e) => setFilters({ ...filters, provider: e.target.value })}
+              onChange={(e) => updateFilter("provider", e.target.value)}
               className={cn(
                 "h-9 px-3 rounded-full lg-inset",
                 "text-sm text-text-main focus:outline-none focus:ring-2 focus:ring-primary/30",
@@ -203,7 +214,7 @@ export default function RequestDetailsTab() {
               id="model-filter"
               type="text"
               value={filters.model}
-              onChange={(e) => setFilters({ ...filters, model: e.target.value })}
+              onChange={(e) => updateFilter("model", e.target.value)}
               placeholder="Any model"
               className={cn(
                 "h-9 px-3 rounded-full lg-inset",
@@ -217,7 +228,7 @@ export default function RequestDetailsTab() {
             <select
               id="status-filter"
               value={filters.status}
-              onChange={(e) => setFilters({ ...filters, status: e.target.value })}
+              onChange={(e) => updateFilter("status", e.target.value)}
               className={cn(
                 "h-9 px-3 rounded-full lg-inset",
                 "w-full min-w-0 cursor-pointer text-sm text-text-main focus:outline-none focus:ring-2 focus:ring-primary/30"
@@ -237,7 +248,7 @@ export default function RequestDetailsTab() {
               id="start-date-filter"
               type="datetime-local"
               value={filters.startDate}
-              onChange={(e) => setFilters({ ...filters, startDate: e.target.value })}
+              onChange={(e) => updateFilter("startDate", e.target.value)}
               className={cn(
                 "h-9 px-3 rounded-full lg-inset",
                 "w-full min-w-0 text-sm text-text-main focus:outline-none focus:ring-2 focus:ring-primary/30"
@@ -251,7 +262,7 @@ export default function RequestDetailsTab() {
               id="end-date-filter"
               type="datetime-local"
               value={filters.endDate}
-              onChange={(e) => setFilters({ ...filters, endDate: e.target.value })}
+              onChange={(e) => updateFilter("endDate", e.target.value)}
               className={cn(
                 "h-9 px-3 rounded-full lg-inset",
                 "w-full min-w-0 text-sm text-text-main focus:outline-none focus:ring-2 focus:ring-primary/30"
@@ -259,17 +270,33 @@ export default function RequestDetailsTab() {
             />
           </div>
           
-          <div className="flex min-w-0 flex-col gap-2 sm:col-span-2 lg:col-span-1">
-            <span className="hidden text-sm font-medium text-text-main opacity-0 lg:block" aria-hidden="true">Clear</span>
-            <Button
-              variant="ghost"
-              onClick={handleClearFilters}
-              disabled={!filters.provider && !filters.model && !filters.status && !filters.startDate && !filters.endDate}
-              className="w-full"
+          <div className="flex min-w-0 flex-col gap-2">
+            <span id="response-filter-label" className="text-sm font-medium text-text-main">Response</span>
+            <div
+              role="group"
+              aria-labelledby="response-filter-label"
+              className="flex h-9 items-center rounded-full lg-inset px-3"
             >
-              Clear Filters
-            </Button>
+              <Toggle
+                size="sm"
+                checked={filters.nonEmpty}
+                onChange={(checked) => updateFilter("nonEmpty", checked)}
+                label="Non-empty only"
+                title="Hide successful requests that returned no tokens and no content"
+              />
+            </div>
           </div>
+        </div>
+
+        <div className="mt-4 flex border-t border-black/5 pt-4 dark:border-white/5 sm:justify-end">
+          <Button
+            variant="ghost"
+            onClick={handleClearFilters}
+            disabled={!filters.provider && !filters.model && !filters.status && !filters.startDate && !filters.endDate && !filters.nonEmpty}
+            className="w-full sm:w-auto"
+          >
+            Clear Filters
+          </Button>
         </div>
       </Card>
 

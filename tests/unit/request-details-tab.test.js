@@ -252,3 +252,103 @@ describe("API route contract — validation boundary", () => {
     expect(body.pagination).toMatchObject({ page: 1, pageSize: 20 });
   });
 });
+
+describe("non-empty filter — hides 200-but-empty success rows", () => {
+  // Rows are scoped to a private provider so unrelated fixtures from the
+  // suites above cannot skew counts.
+  const P = "nonempty-suite";
+  const TOTAL_ROWS = 11;
+
+  const detailId = (d) => d.id ?? "(corrupt)";
+  const sortedIds = (res) => res.details.map(detailId).sort();
+
+  beforeAll(async () => {
+    const base = Date.parse("2026-01-01T00:00:00.000Z");
+    const rows = [
+      // Empty successes: zero usage and only placeholder/blank content → hidden
+      ["ne-empty-placeholder", "success", { prompt_tokens: 0, completion_tokens: 0 }, { content: "[Empty streaming response]" }],
+      ["ne-empty-blank", "ok", {}, { content: "" }],
+      ["ne-empty-no-content", "completed", {}, {}],
+      // Visible under nonEmpty
+      ["ne-error", "error", {}, { content: "[Empty streaming response]", error: "boom" }],
+      ["ne-aborted", "aborted", {}, { content: "[Empty streaming response]", error: "client closed" }],
+      ["ne-streaming", "streaming", {}, { content: "" }],
+      ["ne-real-content", "success", { prompt_tokens: 10, completion_tokens: 5 }, { content: "hello" }],
+      ["ne-thinking", "success", {}, { content: "", thinking: "reasoning" }],
+      ["ne-truncated", "success", {}, { _truncated: true, _originalSize: 9999, _preview: "..." }],
+      ["ne-usage-only", "success", { prompt_tokens: 10, completion_tokens: 0 }, { content: "[Empty streaming response]" }],
+    ];
+    for (let i = 0; i < rows.length; i++) {
+      const [id, status, tokens, response] = rows[i];
+      await saveDetail({
+        id,
+        timestamp: new Date(base + i * 1000).toISOString(),
+        provider: P,
+        model: "m",
+        status,
+        tokens,
+        request: {},
+        response,
+      });
+    }
+    // Corrupt JSON cannot be classified as empty; it must stay visible and never throw.
+    adapter.run(
+      `INSERT INTO requestDetails(id, timestamp, provider, model, connectionId, status, data) VALUES(?, ?, ?, ?, ?, ?, ?)`,
+      ["ne-corrupt", new Date(base + 999000).toISOString(), P, "m", null, "ok", "{not-valid-json"]
+    );
+  });
+
+  it("default (no nonEmpty) still returns every row, including empty successes", async () => {
+    const res = await db.getRequestDetails({ provider: P, pageSize: 100 });
+    expect(res.details).toHaveLength(TOTAL_ROWS);
+    expect(res.pagination.totalItems).toBe(TOTAL_ROWS);
+    expect(sortedIds(res)).toContain("ne-empty-placeholder");
+  });
+
+  it("nonEmpty: true drops only empty-success rows", async () => {
+    const res = await db.getRequestDetails({ provider: P, nonEmpty: true, pageSize: 100 });
+    expect(sortedIds(res)).toEqual([
+      "(corrupt)",
+      "ne-aborted",
+      "ne-error",
+      "ne-real-content",
+      "ne-streaming",
+      "ne-thinking",
+      "ne-truncated",
+      "ne-usage-only",
+    ]);
+    expect(res.pagination.totalItems).toBe(8);
+  });
+
+  it("pagination totals reflect the filtered count, not the raw table", async () => {
+    const res = await db.getRequestDetails({ provider: P, nonEmpty: true, page: 1, pageSize: 3 });
+    expect(res.details).toHaveLength(3);
+    expect(res.pagination.totalItems).toBe(8);
+    expect(res.pagination.totalPages).toBe(3);
+    expect(res.pagination.hasNext).toBe(true);
+  });
+
+  it("combines with other filters (status=success keeps only non-empty successes)", async () => {
+    const res = await db.getRequestDetails({ provider: P, status: "success", nonEmpty: true, pageSize: 100 });
+    expect(sortedIds(res)).toEqual(["ne-real-content", "ne-thinking", "ne-truncated", "ne-usage-only"]);
+  });
+
+  it("corrupt data row never throws with nonEmpty enabled", async () => {
+    await expect(db.getRequestDetails({ provider: P, nonEmpty: true })).resolves.toHaveProperty("details");
+  });
+
+  it("API route: nonEmpty=1 and nonEmpty=true filter; nonEmpty=0 does not", async () => {
+    const { GET } = await import("@/app/api/usage/request-details/route.js");
+    const call = (query) => GET(new Request(`http://localhost/api/usage/request-details?${query}`));
+
+    const on = await (await call(`provider=${P}&nonEmpty=1`)).json();
+    expect(on.details).toHaveLength(8);
+    expect(on.pagination.totalItems).toBe(8);
+
+    const onWord = await (await call(`provider=${P}&nonEmpty=true`)).json();
+    expect(onWord.pagination.totalItems).toBe(8);
+
+    const off = await (await call(`provider=${P}&nonEmpty=0`)).json();
+    expect(off.pagination.totalItems).toBe(TOTAL_ROWS);
+  });
+});

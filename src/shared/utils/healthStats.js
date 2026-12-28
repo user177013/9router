@@ -207,6 +207,40 @@ function percentile(sorted, p) {
   return sorted[Math.min(sorted.length - 1, Math.max(0, rank))];
 }
 
+// Providers below this many attempts have too little signal to rank on rate.
+export const LOW_SAMPLE_ATTEMPTS = 5;
+
+/**
+ * Rank providers from worst to best success rate, demoting low-sample providers.
+ * Preconditions: entries carry attempts, failures, successRate, and provider.
+ * Postconditions: providers with at least LOW_SAMPLE_ATTEMPTS attempts come
+ *   first in ascending successRate order (null rates last in each tier), then
+ *   higher attempts, higher failures, and provider id. Low-sample providers
+ *   sort after all enough-sample providers so a 1/1 fluke never outranks real
+ *   traffic.
+ * @param {object} a
+ * @param {object} b
+ * @returns {number}
+ */
+export function compareProvidersByWorstSuccess(a, b) {
+  const aSparse = (a.attempts || 0) < LOW_SAMPLE_ATTEMPTS;
+  const bSparse = (b.attempts || 0) < LOW_SAMPLE_ATTEMPTS;
+  if (aSparse !== bSparse) return aSparse ? 1 : -1;
+
+  const ra = a.successRate ?? Infinity;
+  const rb = b.successRate ?? Infinity;
+  if (ra !== rb) {
+    if (ra === Infinity) return 1;
+    if (rb === Infinity) return -1;
+    return ra - rb;
+  }
+  return (
+    (b.attempts || 0) - (a.attempts || 0) ||
+    (b.failures || 0) - (a.failures || 0) ||
+    String(a.provider).localeCompare(String(b.provider))
+  );
+}
+
 function topErrorClass(errorClasses) {
   const entries = Object.entries(errorClasses || {});
   if (!entries.length) return null;
@@ -370,7 +404,7 @@ export function aggregateRequestHealth(rows = [], { window: windowMeta = null, r
       const finalized = finalizeEntity(entity);
       return { provider: entity.provider, ...finalized };
     })
-    .sort((a, b) => b.failures - a.failures || b.attempts - a.attempts || a.provider.localeCompare(b.provider));
+    .sort(compareProvidersByWorstSuccess);
 
   const allModels = [...modelMap.values()]
     .map((entity) => {

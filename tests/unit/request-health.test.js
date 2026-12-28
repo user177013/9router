@@ -114,9 +114,49 @@ describe("aggregateRequestHealth", () => {
     expect(claude.pending).toBe(1);
   });
 
-  it("sorts providers and models by failures, breaking ties on volume", () => {
+  it("sorts providers by lowest success rate, keeping low-sample providers last", () => {
+    const rowsFor = (provider, successes, failures) => [
+      ...Array.from({ length: successes }, () => ({
+        timestamp: "2026-12-24T00:00:00.000Z",
+        provider,
+        model: "m",
+        status: "success",
+      })),
+      ...Array.from({ length: failures }, () => ({
+        timestamp: "2026-12-24T00:00:00.000Z",
+        provider,
+        model: "m",
+        status: "error",
+        statusCode: 429,
+        errorText: "rate limit",
+      })),
+    ];
+    const health = aggregateRequestHealth([
+      ...rowsFor("noisy", 2, 98), // 2% success, 100 attempts
+      ...rowsFor("dead", 0, 10), // 0% success, 10 attempts
+      ...rowsFor("healthy", 95, 5), // 95% success, 100 attempts
+      ...rowsFor("tiny-dead", 0, 1), // 0% but below the low-sample threshold
+      ...rowsFor("tiny-ok", 1, 0), // 100% but below the low-sample threshold
+      {
+        timestamp: "2026-12-24T00:00:00.000Z",
+        provider: "aborted-only",
+        model: "m",
+        status: "aborted",
+        errorText: "client_disconnected",
+      },
+    ]);
+    expect(health.providers.map((p) => p.provider)).toEqual([
+      "dead",
+      "noisy",
+      "healthy",
+      "tiny-dead",
+      "tiny-ok",
+      "aborted-only",
+    ]);
+  });
+
+  it("sorts models by failures, breaking ties on volume", () => {
     const health = aggregateRequestHealth(rows);
-    expect(health.providers[0]).toMatchObject({ provider: "openai", failures: 1, attempts: 4 });
     expect(health.models[0]).toMatchObject({ provider: "openai", model: "gpt-5", failures: 1, attempts: 4 });
     expect(health.summary.failingModelCount).toBe(2);
   });

@@ -6,11 +6,14 @@ import PropTypes from "prop-types";
 import Card from "@/shared/components/Card";
 import Button from "@/shared/components/Button";
 import { Skeleton } from "@/shared/components/Loading";
-import { ERROR_CLASS_META } from "@/shared/utils/healthStats";
+import {
+  ERROR_CLASS_META,
+  LOW_SAMPLE_ATTEMPTS,
+  compareProvidersByWorstSuccess,
+} from "@/shared/utils/healthStats";
 import { getProviderIconSrc, markProviderIconMissing } from "@/shared/utils/providerIcon";
 
 const POLL_INTERVAL_MS = 20000;
-const LOW_SAMPLE_ATTEMPTS = 5;
 
 const TONE_TEXT = {
   danger: "text-danger",
@@ -167,7 +170,7 @@ ProviderLink.propTypes = {
 
 function SortToggle({ value, onChange }) {
   const options = [
-    { value: "failures", label: "Most failures" },
+    { value: "worst", label: "Worst success" },
     { value: "success", label: "Best success" },
   ];
   return (
@@ -233,7 +236,7 @@ export default function HealthTab({ period = "7d" }) {
   const [fetching, setFetching] = useState(false);
   const [error, setError] = useState(null);
   const [reloadKey, setReloadKey] = useState(0);
-  const [sortMode, setSortMode] = useState("failures");
+  const [sortMode, setSortMode] = useState("worst");
   const hasDataRef = useRef(false);
   const abortRef = useRef(null);
 
@@ -290,7 +293,7 @@ export default function HealthTab({ period = "7d" }) {
         return rb - ra || b.attempts - a.attempts || a.provider.localeCompare(b.provider);
       });
     } else {
-      list.sort((a, b) => b.failures - a.failures || b.attempts - a.attempts || a.provider.localeCompare(b.provider));
+      list.sort(compareProvidersByWorstSuccess);
     }
     return list;
   }, [data, sortMode]);
@@ -577,7 +580,7 @@ export default function HealthTab({ period = "7d" }) {
 
           <p className="text-[11px] leading-relaxed text-text-muted">
             Success rate = successes ÷ (successes + failures). Client aborts and in-flight streams are excluded.
-            Rates on fewer than {LOW_SAMPLE_ATTEMPTS} attempts are muted.
+            Rates on fewer than {LOW_SAMPLE_ATTEMPTS} attempts are muted and ranked after providers with more samples.
           </p>
         </>
       )}

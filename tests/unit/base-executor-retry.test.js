@@ -150,6 +150,59 @@ describe("BaseExecutor.execute — network error retry/fallback", () => {
       vi.useRealTimers();
     }
   });
+
+  it("does not spend the 502 retry budget retrying the same url after a connect timeout", async () => {
+    vi.useFakeTimers();
+    const ex = makeExec({ baseUrl: "https://x/api", retry: { 502: { attempts: 3, delayMs: 0 } } });
+    fetchMock.mockImplementation((_url, { signal }) => new Promise((_resolve, reject) => {
+      signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    }));
+
+    const result = ex.execute({
+      model: "m",
+      body: {},
+      stream: false,
+      credentials: creds,
+      connectTimeoutMs: 10,
+    });
+    try {
+      const failure = expect(result).rejects.toMatchObject({
+        name: "Error",
+        message: "fetch connect timeout",
+      });
+      await vi.advanceTimersByTimeAsync(10);
+      await failure;
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("falls over to the next base url after a connect timeout", async () => {
+    vi.useFakeTimers();
+    const ex = makeExec({ baseUrls: ["https://a/api", "https://b/api"], retry: { 502: { attempts: 3, delayMs: 0 } } });
+    fetchMock
+      .mockImplementationOnce((_url, { signal }) => new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+      }))
+      .mockResolvedValueOnce(res(200));
+
+    const result = ex.execute({
+      model: "m",
+      body: {},
+      stream: false,
+      credentials: creds,
+      connectTimeoutMs: 10,
+    });
+    try {
+      const passed = expect(result).resolves.toHaveProperty("url", "https://b/api");
+      await vi.advanceTimersByTimeAsync(10);
+      await passed;
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("BaseExecutor.execute — computeRetryDelay hook veto", () => {

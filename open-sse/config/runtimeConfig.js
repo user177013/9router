@@ -63,9 +63,11 @@ function envUrl(name, def) {
 // Configure this for a separate Docker service or remote SearXNG instance.
 export const SEARXNG_URL = envUrl("SEARXNG_URL", "http://localhost:8888/search");
 
-// Inter-chunk stall timeout (once tokens are flowing). Generous headroom so
-// slow reasoning models aren't aborted mid-stream. Env: STREAM_STALL_TIMEOUT_MS.
-export const STREAM_STALL_TIMEOUT_MS = envMs("STREAM_STALL_TIMEOUT_MS", 360 * 1000);
+// Inter-chunk stall timeout (once tokens are flowing). Matches the Responses
+// buffered idle window: 2 minutes of complete upstream silence is dead, while
+// per-chunk resets leave long reasoning and slow streams untouched.
+// Env: STREAM_STALL_TIMEOUT_MS.
+export const STREAM_STALL_TIMEOUT_MS = envMs("STREAM_STALL_TIMEOUT_MS", 120 * 1000);
 
 // Cap the raw upstream response captured for the Provider Response (Raw) panel
 // so a long stream cannot balloon memory. The persisted value is further capped
@@ -79,9 +81,10 @@ export const RESPONSES_JSON_IDLE_TIMEOUT_MS = envMs("RESPONSES_JSON_IDLE_TIMEOUT
 export const STREAM_FIRST_CHUNK_TIMEOUT_MS = envMs("STREAM_FIRST_CHUNK_TIMEOUT_MS", 200 * 1000);
 
 // Combo empty-content failover: how long a 2xx stream may be held while waiting for its first
-// content-bearing frame before committing to that model (fail-open on expiry).
+// content-bearing frame before failing over to the next candidate. On expiry the candidate is
+// abandoned instead of committed, so a silent upstream cannot stall the client.
 // Env: EMPTY_PEEK_DEADLINE_MS.
-export const EMPTY_PEEK_DEADLINE_MS = envMs("EMPTY_PEEK_DEADLINE_MS", 45 * 1000);
+export const EMPTY_PEEK_DEADLINE_MS = envMs("EMPTY_PEEK_DEADLINE_MS", 60 * 1000);
 
 // Fetch connect timeout: abort if upstream doesn't return response headers within this duration
 export const FETCH_CONNECT_TIMEOUT_MS = envMs("FETCH_CONNECT_TIMEOUT_MS", 60 * 1000);

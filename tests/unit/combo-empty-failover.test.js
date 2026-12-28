@@ -110,19 +110,20 @@ describe("peekStreamForContent", () => {
     expect(isNoRetryFinish(p.finishReason)).toBe(true);
   });
 
-  it("deadline fail-open: slow first content → committed as content", async () => {
-    // content frame delayed 200ms, deadline 30ms → must commit (not falsely fall through)
+  it("deadline failover: no content within the window → empty with timedOut", async () => {
+    // content frame delayed 200ms, deadline 30ms → report empty so the combo falls through
+    // instead of committing a silent stream that would hold the client open.
     const p = await peekStreamForContent(sseStream([ROLE, CONTENT, DONE], [0, 200]), { deadlineMs: 30 });
-    expect(p.outcome).toBe("content");
+    expect(p.outcome).toBe("empty");
     expect(p.timedOut).toBe(true);
   });
 
   // Regression for C1: the deadline must NOT drop the in-flight chunk. Reconstruct + drain and
-  // assert the delayed content actually reaches the client (previously it was silently lost).
+  // assert the delayed content actually reaches the consumer (previously it was silently lost).
   it("deadline hand-off preserves the delayed content frame end-to-end", async () => {
     const frames = [ROLE, CONTENT, EMPTY_STOP, DONE];
     const p = await peekStreamForContent(sseStream(frames, [0, 200]), { deadlineMs: 30 });
-    expect(p.outcome).toBe("content");
+    expect(p.outcome).toBe("empty");
     expect(p.timedOut).toBe(true);
     const rebuilt = reconstructStream(p.head, p.reader, p.pendingRead);
     const rd = rebuilt.getReader(); let out = "";
@@ -497,5 +498,63 @@ describe("combo accepts a non-streaming JSON candidate through the streaming pip
     const { out, tried } = await combo([empty, completionJson("from-m1")]);
     expect(tried).toEqual(["openai/m0", "openai/m1"]);
     expect(out).toContain("from-m1");
+  });
+});
+
+describe("combo peek deadline failover", async () => {
+  const { handleComboChat } = await import("../../open-sse/services/combo.js");
+  const LOG = { line: vi.fn(), errorLine: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() };
+  const SSE_HEADERS = { "Content-Type": "text/event-stream" };
+  const stalledMember = () => new Response(
+    new ReadableStream({ pull() { return new Promise(() => {}); } }),
+    { status: 200, headers: SSE_HEADERS }
+  );
+  const contentMember = () => new Response(
+    sseStream([ROLE, CONTENT, EMPTY_STOP, DONE]),
+    { status: 200, headers: SSE_HEADERS }
+  );
+
+  it("a silent candidate past the peek deadline falls through to the next member", async () => {
+    vi.useFakeTimers();
+    try {
+      const tried = [];
+      const pending = handleComboChat({
+        body: { stream: true, messages: [{ role: "user", content: "hi" }] },
+        models: ["openai/m0", "openai/m1"],
+        handleSingleModel: async (_body, model) => {
+          tried.push(model);
+          return model === "openai/m0" ? stalledMember() : contentMember();
+        },
+        log: LOG,
+        comboName: `c-${Math.random()}`,
+        comboStrategy: "fallback",
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const res = await pending;
+      expect(tried).toEqual(["openai/m0", "openai/m1"]);
+      expect(await res.text()).toContain('"content":"OK"');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a silent last candidate returns a 504 error envelope instead of the silent stream", async () => {
+    vi.useFakeTimers();
+    try {
+      const pending = handleComboChat({
+        body: { stream: true, messages: [{ role: "user", content: "hi" }] },
+        models: ["openai/m0"],
+        handleSingleModel: async () => stalledMember(),
+        log: LOG,
+        comboName: `c-${Math.random()}`,
+        comboStrategy: "fallback",
+      });
+      await vi.advanceTimersByTimeAsync(60_000);
+      const res = await pending;
+      expect(res.status).toBe(504);
+      expect(await res.json()).toMatchObject({ error: { message: expect.stringContaining("peek timeout") } });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

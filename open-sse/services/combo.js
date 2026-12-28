@@ -580,17 +580,21 @@ export async function handleComboChat({
         }
 
         if (peeked.outcome === "content") {
-          log.info("COMBO", `Model ${modelStr} succeeded${peeked.timedOut ? " (peek deadline; committed)" : ""}`);
+          log.info("COMBO", `Model ${modelStr} succeeded`);
           return peeked.response;
         }
 
         // Empty generation. Fall through to the next candidate unless this is a legitimately
         // empty class (content filter) or the last candidate — in which case return the
         // (empty) response as-is, preserving prior behaviour rather than manufacturing a 5xx.
-        const reasonLabel = peeked.finishReason || "no-content";
+        // A peek deadline is retryable even on the last candidate: committing a silent stream
+        // would leave the client hanging until the stall watchdog fires. A no-retry finish
+        // already told us the emptiness is legitimate, so it is returned regardless.
+        const reasonLabel = peeked.timedOut ? "peek timeout" : (peeked.finishReason || "no-content");
         const isLast = i === attempts.length - 1;
-        if (isNoRetryFinish(peeked.finishReason) || isLast) {
-          log.warn("COMBO", `Model ${modelStr} returned empty (${reasonLabel}) — ${isNoRetryFinish(peeked.finishReason) ? "no-retry class" : "last candidate"}, returning as-is`);
+        const noRetry = isNoRetryFinish(peeked.finishReason);
+        if (noRetry || (!peeked.timedOut && isLast)) {
+          log.warn("COMBO", `Model ${modelStr} returned empty (${reasonLabel}) — ${noRetry ? "no-retry class" : "last candidate"}, returning as-is`);
           return peeked.response;
         }
 
@@ -599,7 +603,7 @@ export async function handleComboChat({
         // Drain/close the discarded stream in the background so its usage logging still runs.
         peeked.response.body?.cancel?.().catch(() => {});
         lastError = `empty generation (${reasonLabel})`;
-        if (!lastStatus) lastStatus = 502;
+        if (!lastStatus) lastStatus = peeked.timedOut ? 504 : 502;
         continue;
       }
 

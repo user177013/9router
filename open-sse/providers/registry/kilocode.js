@@ -25,6 +25,13 @@ export default {
         "kilocodeOrg",
       ],
     },
+    // Kilo Code proxies OpenRouter's chat endpoint and returns the same 429
+    // envelope (limit_source / retry_after_seconds). OpenRouterExecutor's
+    // computeRetryDelay retries the transient shared-pool case in place and
+    // vetoes platform limits so account/combo rotation handles them.
+    retry: {
+      429: { attempts: 3 },
+    },
   },
   models: [
     { id: "anthropic/claude-sonnet-4-20250514", name: "Claude Sonnet 4" },

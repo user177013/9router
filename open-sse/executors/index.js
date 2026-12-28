@@ -93,6 +93,13 @@ const executors = {
   mistral: new MistralExecutor(),
   bedrock: new BedrockExecutor(),
   openrouter: new OpenRouterExecutor(),
+  // Kilo Code and Kilo Gateway proxy OpenRouter's chat endpoint and return the
+  // same 429 envelope, so they share OpenRouterExecutor's retry classifier.
+  kilocode: new OpenRouterExecutor("kilocode"),
+  kc: new OpenRouterExecutor("kilocode"),
+  "kilo-gateway": new OpenRouterExecutor("kilo-gateway"),
+  kgw: new OpenRouterExecutor("kilo-gateway"),
+  kilogateway: new OpenRouterExecutor("kilo-gateway"),
   br: new BedrockExecutor(), // Alias for bedrock
   // Second Bedrock entry for xAI's Grok, which speaks OpenAI Chat Completions rather than the
   // Anthropic Messages format. Same executor, different registry transport format — the pattern

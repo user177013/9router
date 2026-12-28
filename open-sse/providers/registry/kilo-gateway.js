@@ -22,6 +22,11 @@ export default {
   transport: {
     baseUrl: "https://api.kilo.ai/api/gateway/chat/completions",
     validateUrl: "https://api.kilo.ai/api/gateway/models",
+    // Kilo Gateway proxies OpenRouter's chat endpoint and returns the same 429
+    // envelope; see executors/openrouter429.js.
+    retry: {
+      429: { attempts: 3 },
+    },
   },
   models: [
     { id: "kilo-auto/free", name: "Kilo Auto Free", contextLength: 256000 },

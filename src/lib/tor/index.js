@@ -136,7 +136,7 @@ async function ensureRuntime() {
   if (!bin) {
     throw new Error(
       `tor binary not found — auto-install failed or unsupported platform; ` +
-      `run \`9router tor setup\` manually (or set TOR_BIN_PATH)`
+      `run \`9router tor setup\` in a terminal on this host (or set TOR_BIN_PATH)`
     );
   }
   return bin;

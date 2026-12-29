@@ -1427,7 +1427,14 @@ export default function ProxyPoolsPage() {
                 value={String(formData.maxHops)}
                 onChange={(e) => setFormData((prev) => ({ ...prev, maxHops: e.target.value }))}
                 placeholder="3"
-                hint="How many identity rotations a request may use. Helper binaries are auto-downloaded on first use; if that fails, run 9router warp setup manually."
+                hint={
+                  <>
+                    How many identity rotations a request may use. Helper binaries are auto-downloaded on first use; if that fails, run{" "}
+                    <code className="font-mono bg-black/5 dark:bg-white/5 px-1 rounded">9router warp setup</code> in a terminal on the 9Router host
+                    (<code className="font-mono bg-black/5 dark:bg-white/5 px-1 rounded">9router-nightly warp setup</code> on nightly builds;{" "}
+                    <code className="font-mono bg-black/5 dark:bg-white/5 px-1 rounded">npm run warp:setup</code> from source).
+                  </>
+                }
               />
             </>
           )}
@@ -1452,7 +1459,14 @@ export default function ProxyPoolsPage() {
                 value={String(formData.maxHops)}
                 onChange={(e) => setFormData((prev) => ({ ...prev, maxHops: e.target.value }))}
                 placeholder="3"
-                hint="How many circuit rotations a request may use. The Tor Expert Bundle is auto-downloaded on first use; if that fails, run 9router tor setup manually."
+                hint={
+                  <>
+                    How many circuit rotations a request may use. The Tor Expert Bundle is auto-downloaded on first use; if that fails, run{" "}
+                    <code className="font-mono bg-black/5 dark:bg-white/5 px-1 rounded">9router tor setup</code> in a terminal on the 9Router host
+                    (<code className="font-mono bg-black/5 dark:bg-white/5 px-1 rounded">9router-nightly tor setup</code> on nightly builds;{" "}
+                    <code className="font-mono bg-black/5 dark:bg-white/5 px-1 rounded">npm run tor:setup</code> from source).
+                  </>
+                }
               />
             </>
           )}

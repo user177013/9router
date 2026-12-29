@@ -139,7 +139,7 @@ async function ensureRuntime() {
   if (!wgcf || !wireproxy) {
     throw new Error(
       `wgcf/wireproxy binaries not found in ${binDir} — auto-install failed or unsupported platform; ` +
-      `run \`9router warp setup\` manually (or set WARP_WGCF_PATH / WARP_WIREPROXY_PATH)`
+      `run \`9router warp setup\` in a terminal on this host (or set WARP_WGCF_PATH / WARP_WIREPROXY_PATH)`
     );
   }
   return { wgcf, wireproxy };

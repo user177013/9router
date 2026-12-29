@@ -1,6 +1,7 @@
 import { HTTP_STATUS, RETRY_CONFIG, DEFAULT_RETRY_CONFIG, resolveRetryEntry, FETCH_CONNECT_TIMEOUT_MS } from "../config/runtimeConfig.js";
 import { shouldRefreshCredentials } from "../services/oauthCredentialManager.js";
 import { proxyAwareFetch } from "../utils/proxyFetch.js";
+import { getResponseRoute } from "../utils/requestContext.js";
 import { dbg } from "../utils/debugLog.js";
 import { ANTHROPIC_API_VERSION, OPENAI_COMPAT_BASE, ANTHROPIC_COMPAT_BASE } from "../providers/shared.js";
 import { resolveOpenAICompatibleApiType } from "../services/provider.js";
@@ -138,7 +139,7 @@ export class BaseExecutor {
       // already refused recently — same answer, zero upstream calls).
       if (this.beforeUpstreamFetch) {
         const local = await this.beforeUpstreamFetch(transformedBody, { model, body, stream, credentials, url });
-        if (local) return { response: local, url, headers, transformedBody };
+        if (local) return { response: local, url, headers, transformedBody, route: null };
       }
 
       // Abort if upstream doesn't return response headers within connection timeout
@@ -196,7 +197,10 @@ export class BaseExecutor {
           continue;
         }
 
-        return { response, url, headers, transformedBody };
+        // `route` is the transport proof attached by proxyAwareFetch (which
+        // proxy host carried the request, or direct). Kept alongside the
+        // response so callers can persist it in the request context.
+        return { response, url, headers, transformedBody, route: getResponseRoute(response) };
       } catch (error) {
         clearTimeout(connectTimer);
         const isConnectTimeout = connectCtrl.signal.aborted;

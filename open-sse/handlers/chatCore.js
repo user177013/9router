@@ -23,6 +23,7 @@ import { handleStreamingResponse, buildOnStreamComplete } from "./chatCore/strea
 import { detectClientTool, isNativePassthrough } from "../utils/clientDetector.js";
 import { dedupeTools } from "../utils/toolDeduper.js";
 import { takeRenamedToolNames } from "../utils/opencodeFingerprint.js";
+import { attachIdentity } from "../utils/requestContext.js";
 import { injectCaveman } from "../rtk/caveman.js";
 import { injectPonytail } from "../rtk/ponytail.js";
 import { injectCustomPrompt } from "../rtk/customPrompt.js";
@@ -55,9 +56,14 @@ export function stripContinuityFields(body) {
  * @param {object} options.credentials - Provider credentials
  * @param {string} options.sourceFormatOverride - Override detected source format (e.g. "openai-responses")
  */
-export async function handleChatCore({ body, modelInfo, credentials, accountChanged = false, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, onProxyFailure, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, customPromptPairs, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides }) {
+export async function handleChatCore({ body, modelInfo, credentials, accountChanged = false, log, onCredentialsRefreshed, onRequestSuccess, onDisconnect, onProxyFailure, clientRawRequest, connectionId, userAgent, apiKey, ccFilterNaming, rtkEnabled, headroomEnabled, headroomUrl, headroomCompressUserMessages, headroomTimeoutMs, cavemanEnabled, cavemanLevel, ponytailEnabled, ponytailLevel, customPromptEnabled, customPrompt, customPromptPairs, reaAllowEnabled, pxpipeEnabled, pxpipeMinChars, pxpipeTimeoutMs, pxpipeTransform, onPxpipeEvent, sourceFormatOverride, providerThinking, providerOverrides, context = null }) {
   const { provider, model } = modelInfo;
   const requestStartTime = Date.now();
+  // Routing/diagnostic context for the persisted request detail. Owned by the
+  // caller (chat loop) so it survives across retries; enriched in place below
+  // with the executor's identity and the transport route proof. Null for
+  // callers that do not participate (tests, direct invocations).
+  const detailContext = context && typeof context === "object" ? context : null;
   // Stable per-session color so all lines of one CLI conversation share a tag
   const sessionSeed = (() => {
     try {
@@ -448,6 +454,13 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
     providerHeaders = result.headers;
     finalBody = result.transformedBody;
     providerResponseFormat = result.responseFormat || targetFormat;
+    if (detailContext) {
+      // Provider-minted identity (e.g. OpenCode's session + synthesized env dir
+      // generation as SENT, before the 429 path rotates them) and the
+      // transport proof (which proxy actually carried the bytes, or direct).
+      attachIdentity(detailContext, result.identity);
+      if (result.route) detailContext.route = { ...(detailContext.route || {}), ...result.route };
+    }
     const renamedToolNames = takeRenamedToolNames(translatedBody);
     if (renamedToolNames?.size) {
       toolNameMap = new Map([...(toolNameMap || []), ...renamedToolNames]);
@@ -464,6 +477,7 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
       providerRequest: translatedBody || null,
       response: { error: error.message || String(error), status: error.name === "AbortError" ? 499 : 502, thinking: null },
       pxpipe: pxpipeSummary,
+      context: detailContext,
       status: "error"
     })).catch(() => { });
 
@@ -542,6 +556,7 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
       providerRequest: finalBody || translatedBody || null,
       response: { error: message, status: statusCode, thinking: null },
       pxpipe: pxpipeSummary,
+      context: detailContext,
       status: "error"
     })).catch(() => { });
 
@@ -560,7 +575,7 @@ export async function handleChatCore({ body, modelInfo, credentials, accountChan
     else if (claudeBinding) providerResponse = captureClaudeThinking(providerResponse, claudeBinding);
     else providerResponse = captureSignedTurns(providerResponse, reasoning);
   }
-  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log };
+  const sharedCtx = { provider, model, body, stream, translatedBody, finalBody, requestStartTime, connectionId, apiKey, clientRawRequest, onRequestSuccess, pxpipe: pxpipeSummary, reqTag, log, context: detailContext };
   const appendLog = (extra) => appendRequestLog({ model, provider, connectionId, ...extra }).catch(() => { });
   pending?.touch();
 

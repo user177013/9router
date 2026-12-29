@@ -94,6 +94,10 @@ export function buildRequestDetail(base, overrides = {}) {
     providerResponse: base.providerResponse || null,
     response: base.response || {},
     pxpipe: base.pxpipe || undefined,
+    // Small, uncapped routing/diagnostic record (attempt chain, egress IP,
+    // proxy pool, provider identity). Deliberately outside the four payload
+    // fields, which observabilityMaxJsonSize truncates.
+    context: base.context || undefined,
     status: base.status || "success",
     ...overrides
   };

@@ -52,6 +52,12 @@ const state = {
   lastReconnectAt: 0,
   binaryPath: null,
   stderr: "",
+  // Egress identity serving new traffic: a monotonic id bumped when the exit
+  // IP changes or a NEWNYM rotation lands, so request details can tell "same
+  // egress" from "rotated circuit". In-memory like the rest of state.
+  identitySeq: 0,
+  activeIp: null,
+  activeSince: null,
 };
 let restartTimer = null;
 
@@ -345,8 +351,21 @@ async function start() {
   }
   state.lastIp = ready.ip;
   state.lastError = null;
+  noteActiveEgress(ready.ip);
   log("START", `tunnel up via ${torProxyUrl()} | egress ${ready.ip || "unknown"}`);
   return ready;
+}
+
+// Record the egress serving new traffic. A plain start/heal only bumps
+// identitySeq when the exit IP actually changed (a restart can land on the
+// same exit); an explicit NEWNYM rotation passes rotated=true so the hop is
+// visible even when Tor happened to pick the same exit again.
+function noteActiveEgress(ip, { rotated = false } = {}) {
+  if (!rotated && !ip) return;
+  if (!rotated && state.activeIp === ip) return;
+  state.identitySeq += 1;
+  state.activeIp = ip || null;
+  state.activeSince = new Date().toISOString();
 }
 
 // Single-flight so concurrent pool resolutions spawn only one tor process.
@@ -462,6 +481,7 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
     if (!restarted.ok) return { ok: false, error: restarted.error || state.lastError };
     state.hops += 1;
     state.lastError = null;
+    noteActiveEgress(state.lastIp, { rotated: true });
     log("HOP", `control failed, daemon reconnected (hops=${state.hops}) | egress ${state.lastIp || "unknown"}`);
     return { ok: true, ip: state.lastIp, rotated: true, restarted: true };
   }
@@ -470,6 +490,7 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
   // Best-effort confirmation only — a slow/flaky probe must not fail the hop.
   const egress = await probeEgress(PROBE_TIMEOUT_MS).catch(() => null);
   if (egress?.ip) state.lastIp = egress.ip;
+  noteActiveEgress(egress?.ip || state.lastIp, { rotated: true });
   log("HOP", `NEWNYM sent (hops=${state.hops}) | egress ${state.lastIp || "unknown"}`);
   return { ok: true, ip: state.lastIp, rotated: true };
 }
@@ -482,6 +503,23 @@ export function getActiveTorPort() {
 
 export function getActiveTorUrl() {
   return torProxyUrl(PROXY_PORT);
+}
+
+/**
+ * Immutable snapshot of the Tor egress currently serving new traffic. Mirrors
+ * getActiveEgress() in the WARP engine so the chat loop can record one shape
+ * regardless of which tunnel type the connection's pool uses.
+ * Preconditions: none. Postconditions: never throws; `ip`/`since` may be null
+ * before the first probe succeeds.
+ */
+export function getActiveEgress() {
+  return {
+    type: "tor",
+    port: PROXY_PORT,
+    identitySeq: state.identitySeq,
+    ip: state.activeIp,
+    since: state.activeSince,
+  };
 }
 
 // Returns the Tor tunnel port when this credential is bound to an active tor

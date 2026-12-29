@@ -3,7 +3,7 @@ import { getRequestDetails } from "@/lib/usageDb";
 
 /**
  * GET /api/usage/request-details
- * Query parameters: page, pageSize (1-100), provider, model, connectionId, status, startDate, endDate, nonEmpty
+ * Query parameters: page, pageSize (1-100), provider, model, connectionId, status, startDate, endDate, nonEmpty, requestId
  */
 export async function GET(request) {
   try {
@@ -20,6 +20,7 @@ export async function GET(request) {
     const startDate = searchParams.get("startDate");
     const endDate = searchParams.get("endDate");
     const nonEmpty = searchParams.get("nonEmpty");
+    const requestId = searchParams.get("requestId");
     
     if (page < 1) {
       return NextResponse.json(
@@ -43,6 +44,7 @@ export async function GET(request) {
     if (provider) filter.provider = provider;
     if (model) filter.model = model;
     if (connectionId) filter.connectionId = connectionId;
+    if (requestId) filter.requestId = requestId;
     if (status) filter.status = status;
     if (startDate) filter.startDate = startDate;
     if (endDate) filter.endDate = endDate;

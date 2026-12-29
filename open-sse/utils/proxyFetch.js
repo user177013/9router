@@ -10,6 +10,7 @@ import {
 } from "../config/runtimeConfig.js";
 import { dbg } from "./debugLog.js";
 import { ensureClaudeCliVersion, applyClaudeCliVersion } from "./claudeCliVersion.js";
+import { attachRoute } from "./requestContext.js";
 
 const CLAUDE_UA_PROBE = /claude-cli\/\d/;
 function hasClaudeCliHeader(headers) {
@@ -33,6 +34,15 @@ export function isStaleSocketError(error) {
   if (STALE_SOCKET_ERROR_CODES.has(code)) return true;
   const msg = `${error?.message || ""} ${error?.cause?.message || ""}`.toLowerCase();
   return STALE_SOCKET_ERROR_SUBSTRINGS.some((sub) => msg.includes(sub));
+}
+
+/** Describe how a request left: proxy host (no credentials) + transport proof. */
+function routeDescriptor(proxyUrl, transport, verified) {
+  return {
+    transport,
+    proxyUrl: proxyUrl ? safeProxyHost(proxyUrl) : null,
+    verified: verified === true,
+  };
 }
 
 async function reportProxyFailure(error, proxyOptions) {
@@ -530,7 +540,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       // Reported only after the adapter that holds the tunnel returned.
       const via = res?.headers?.get?.("x-9r-proxy-via");
       dbg("PROXY", `PROXY ROUTING VERIFIED | ${safeTargetHost(targetUrl)} | transport=adapter | proxy=${via || safeProxyHost(proxyUrl)} | status=${res?.status}`);
-      return res;
+      return attachRoute(res, routeDescriptor(proxyUrl, "adapter", Boolean(via)));
     } catch (err) {
       await reportProxyFailure(err, proxyOptions);
       if (proxyOptions?.strictProxy === true) {
@@ -545,7 +555,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
     if (proxyUrl) {
       // Proxy resolves DNS externally (not affected by /etc/hosts) — use proxy directly
       try {
-        return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
+        return attachRoute(await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket), routeDescriptor(proxyUrl, "undici", true));
       } catch (proxyError) {
         await reportProxyFailure(proxyError, proxyOptions);
         if (proxyOptions?.strictProxy === true) {
@@ -566,7 +576,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
 
   if (proxyUrl) {
     try {
-      return await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket);
+      return attachRoute(await fetchWithTlsFallback(url, options, proxyUrl, forceFreshSocket), routeDescriptor(proxyUrl, "undici", true));
     } catch (proxyError) {
       await reportProxyFailure(proxyError, proxyOptions);
       // If strictProxy is enabled, fail hard instead of falling back to direct
@@ -574,7 +584,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);
       }
       console.warn(`[ProxyFetch] Proxy failed, falling back to direct: ${proxyError.message}`);
-      return fetchWithTlsFallback(url, options, null, forceFreshSocket);
+      return attachRoute(await fetchWithTlsFallback(url, options, null, forceFreshSocket), routeDescriptor(null, "direct-fallback", false));
     }
   }
 
@@ -598,7 +608,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
 
   // got-scraping disabled — use native fetch directly
   // (Re-enable per-host by wrapping with tryGotScrapingFetch when needed)
-  return fetchWithTlsFallback(url, options, null, forceFreshSocket);
+  return attachRoute(await fetchWithTlsFallback(url, options, null, forceFreshSocket), routeDescriptor(null, "direct", false));
 }
 
 /**

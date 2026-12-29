@@ -87,6 +87,62 @@ function CollapsibleSection({ title, children, defaultOpen = false, icon = null 
   );
 }
 
+/**
+ * Compact routing/diagnostic summary for a request detail. Shows the attempt
+ * chain (requestId + attempt), the egress identity the attempt rode, and any
+ * provider-minted identity, so a 429 → 200 flip can be attributed without
+ * reading the (truncated) payloads. Renders nothing when the record predates
+ * the context field.
+ */
+function ContextSummary({ context }) {
+  const { requestId, attempt, egress, identity, route, hops, inbound } = context || {};
+  if (!requestId && !egress && !identity && !route) return null;
+
+  const rows = [];
+  if (requestId) rows.push(["Request ID", `${requestId}${attempt ? ` · attempt ${attempt}` : ""}`]);
+  if (hops && (hops.warp || hops.tor)) rows.push(["Hops", `${hops.warp || 0} WARP / ${hops.tor || 0} Tor`]);
+  if (egress) {
+    const bits = [egress.type || "egress"];
+    if (egress.port) bits.push(`:${egress.port}`);
+    if (egress.identitySeq != null) bits.push(`seq ${egress.identitySeq}`);
+    if (egress.block) bits.push(`block ${egress.block}`);
+    rows.push(["Egress", `${bits.join(" · ")}${egress.ip ? ` · ${egress.ip}` : ""}`]);
+  }
+  if (route) {
+    const bits = [];
+    if (route.transport) bits.push(route.transport);
+    if (route.proxyUrl) bits.push(route.proxyUrl);
+    if (route.strictProxy) bits.push("strict");
+    if (bits.length) rows.push(["Route", bits.join(" · ")]);
+  }
+  if (identity) {
+    const bits = [];
+    if (identity.session) bits.push(`session ${identity.session}`);
+    if (identity.envDir) bits.push(`env ${identity.envDir}${identity.envGeneration != null ? ` (g${identity.envGeneration})` : ""}`);
+    if (identity.rotated) bits.push(`rotated ${Object.entries(identity.rotated).filter(([, v]) => v).map(([k]) => k).join("+") || "none"}`);
+    if (bits.length) rows.push(["Identity", bits.join(" · ")]);
+  }
+  if (inbound?.ip) rows.push(["Client IP", inbound.ip]);
+
+  if (!rows.length) return null;
+  return (
+    <div className="rounded-lg border border-black/5 dark:border-white/5 p-4">
+      <div className="flex items-center gap-2 mb-2">
+        <span className="material-symbols-outlined text-[18px] text-text-muted">route</span>
+        <span className="font-semibold text-sm text-text-main">Routing Context</span>
+      </div>
+      <dl className="grid grid-cols-1 gap-x-6 gap-y-1 text-sm sm:grid-cols-2">
+        {rows.map(([label, value]) => (
+          <div key={label} className="min-w-0">
+            <dt className="text-text-muted text-xs">{label}</dt>
+            <dd className="font-mono break-all text-text-main">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </div>
+  );
+}
+
 export default function RequestDetailsTab() {
   const searchParams = useSearchParams();
   // Deep links from the Health tab pre-filter this table by provider/model/status.
@@ -520,6 +576,10 @@ export default function RequestDetailsTab() {
                   </p>
                 )}
               </div>
+            )}
+
+            {selectedDetail.context && (
+              <ContextSummary context={selectedDetail.context} />
             )}
 
             <div className="space-y-4">

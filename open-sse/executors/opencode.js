@@ -6,7 +6,7 @@ import { getThinkingLevels } from "../providers/thinkingLevels.js";
 import { injectReasoningContent } from "../utils/reasoningContentInjector.js";
 import { resolveSessionId } from "../utils/sessionManager.js";
 import { isMuseSparkModel } from "../providers/models/helpers.js";
-import { applyFingerprintTools, resolveEnvWorkingDir, forgetSyntheticEnvDir, buildOpencodeTraceHeaders, opencodeProjectId } from "../utils/opencodeFingerprint.js";
+import { applyFingerprintTools, resolveEnvWorkingDir, forgetSyntheticEnvDir, syntheticEnvGeneration, buildOpencodeTraceHeaders, opencodeProjectId } from "../utils/opencodeFingerprint.js";
 import { opencodeTlsFetch } from "../services/opencodeTlsClient.js";
 import { buildOpencodeUa, ensureOpencodeCliVersion, hasValidOpencodeVersion } from "../utils/opencodeCliVersion.js";
 import { ANTHROPIC_API_VERSION } from "../providers/shared.js";
@@ -490,6 +490,11 @@ export class OpenCodeExecutor extends BaseExecutor {
     // or pinned, and bounded by the resolver's lookup timeout when stale.
     await ensureOpencodeCliVersion();
     const credentials = this.prepareRequestCredentials(args);
+    // Snapshot what this request presents upstream. The 429 path below rotates
+    // both values, so the detail row must record the identity that was SENT,
+    // not the one the next request will mint. That is what lets a 429 → 200
+    // flip be attributed to the env-dir generation instead of an IP change.
+    const identity = this.describeIdentity(credentials);
     const directFetch = (url, options, proxyUrl) => opencodeTlsFetch(url, {
       method: options.method,
       headers: options.headers,
@@ -521,7 +526,8 @@ export class OpenCodeExecutor extends BaseExecutor {
       if (rejection === "session") {
         // A client-supplied native session is not ours to replace; this only
         // drops ids we minted, so the next request starts on a fresh one.
-        if (forgetOpencodeSession(credentials[SESSION_FIELD])) {
+        const sessionRotated = forgetOpencodeSession(credentials[SESSION_FIELD]);
+        if (sessionRotated) {
           args.log?.debug?.("SESSION", `OpenCode ${result.response.status}: dropped cached session, next request re-mints`);
         }
         // The <env> project identity is a second upstream quota key (live
@@ -529,15 +535,16 @@ export class OpenCodeExecutor extends BaseExecutor {
         // the next request re-presents the burned identity with a fresh
         // session and fails identically. Client-extracted dirs are not
         // synthetic and are left alone.
-        if (credentials[ENV_SYNTHETIC_FIELD] && forgetSyntheticEnvDir(credentials[ENV_DIR_FIELD])) {
+        const envRotated = Boolean(credentials[ENV_SYNTHETIC_FIELD] && forgetSyntheticEnvDir(credentials[ENV_DIR_FIELD]));
+        if (envRotated) {
           args.log?.debug?.("SESSION", `OpenCode ${result.response.status}: rotated synthesized env dir, next request re-mints`);
         }
-        return result;
+        return { ...result, identity: { ...identity, rotated: { session: sessionRotated, env: envRotated } } };
       }
       // A disconnected client should not keep the retry loop (and the free lane)
       // busy for another ~20 s.
       if (rejection !== "overload" || attempt >= OPENCODE_OVERLOAD_ATTEMPTS || args.signal?.aborted) {
-        return result;
+        return { ...result, identity };
       }
       // Release the discarded 429 instead of leaving its stream half-read.
       result.response.body?.cancel?.().catch?.(() => {});
@@ -547,6 +554,22 @@ export class OpenCodeExecutor extends BaseExecutor {
       // Aborted mid-backoff: surface it the way a disconnect during the fetch does.
       if (args.signal?.aborted) throw new DOMException("The operation was aborted.", "AbortError");
     }
+  }
+
+  /**
+   * Describe the upstream identity this request carries, for the request detail.
+   * Preconditions: `credentials` is the object returned by prepareRequestCredentials.
+   * Postconditions: returns a compact object; `envGeneration` is null for a
+   * caller-supplied cwd (nothing of ours to rotate).
+   */
+  describeIdentity(credentials) {
+    const envDir = credentials?.[ENV_DIR_FIELD] || null;
+    return {
+      session: credentials?.[SESSION_FIELD] || null,
+      envDir,
+      envSynthetic: credentials?.[ENV_SYNTHETIC_FIELD] === true,
+      envGeneration: syntheticEnvGeneration(envDir),
+    };
   }
 
   // Free tier moved from /zen/v1 to /inference (OpenCode v2); /zen/v1 now

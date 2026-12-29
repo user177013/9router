@@ -125,6 +125,11 @@ async function flushToDatabase() {
             providerResponse: truncateField(item.providerResponse, config.maxJsonSize),
             response: truncateField(item.response, config.maxJsonSize),
             pxpipe: item.pxpipe || undefined,
+            // Deliberately NOT passed through truncateField: this is the small
+            // routing/diagnostic record (attempt chain, egress identity, route
+            // proof). Truncating it would defeat the point — it is what makes a
+            // 429 → 200 flip attributable after the payload fields are cut.
+            context: item.context || undefined,
           };
 
           db.run(
@@ -196,7 +201,8 @@ const NON_EMPTY_SQL = `(CASE WHEN json_valid(data) THEN (CASE WHEN ${EMPTY_SUCCE
  * Paginated request-detail log, newest first.
  *
  * Preconditions: page >= 1; pageSize >= 1; startDate/endDate (when given) are
- *   valid date strings; nonEmpty (when true) excludes empty-success rows.
+ *   valid date strings; nonEmpty (when true) excludes empty-success rows;
+ *   requestId (when given) selects every attempt of one client request.
  * Postconditions: returns { details, pagination } with totalItems counting the
  *   filtered rows and details holding parsed data columns for the page.
  * Errors: invalid date strings throw RangeError from toISOString(); the API
@@ -214,6 +220,14 @@ export async function getRequestDetails(filter = {}) {
   if (filter.startDate) { conds.push("timestamp >= ?"); params.push(new Date(filter.startDate).toISOString()); }
   if (filter.endDate) { conds.push("timestamp <= ?"); params.push(new Date(filter.endDate).toISOString()); }
   if (filter.nonEmpty) { conds.push(NON_EMPTY_SQL); }
+  // Pull every attempt of one client request (account fallback, WARP/Tor hop)
+  // regardless of the date window: the chain is only useful as a whole. The
+  // CASE wrapper mirrors NON_EMPTY_SQL — SQLite does not guarantee AND
+  // short-circuiting, so json_extract must never see a malformed row.
+  if (filter.requestId) {
+    conds.push("(CASE WHEN json_valid(data) THEN json_extract(data, '$.context.requestId') ELSE NULL END) = ?");
+    params.push(filter.requestId);
+  }
 
   const where = conds.length ? `WHERE ${conds.join(" AND ")}` : "";
   const cntRow = db.get(`SELECT COUNT(*) as c FROM requestDetails ${where}`, params);

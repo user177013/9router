@@ -667,6 +667,20 @@ export function syntheticEnvDirCount() {
   return syntheticEnvDirs.size;
 }
 
+/**
+ * Generation counter of a synthesized dir, for request-detail context.
+ * Preconditions: `workingDir` is the dir stamped into the request.
+ * Postconditions: returns the generation as a number (0 = first mint), or null
+ * when the dir is not one of ours (a caller-supplied cwd, or unknown).
+ */
+export function syntheticEnvGeneration(workingDir) {
+  if (!workingDir) return null;
+  for (const entry of syntheticEnvDirs.values()) {
+    if (entry.dir === workingDir) return entry.generation;
+  }
+  return null;
+}
+
 /** True when the marker is already present; a genuine opencode client is passthrough. */
 function systemCarriesEnv(system) {
   if (typeof system === "string") return system.includes(ENV_TAG);

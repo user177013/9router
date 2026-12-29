@@ -34,10 +34,47 @@ import { getProjectIdForConnection } from "open-sse/services/projectId.js";
 import { stripModelContextMarker } from "open-sse/utils/modelMarkers.js";
 import { getKeyAccessContext, enforceKeyAccess, filterAdapterModels } from "../services/keyAccess.js";
 import { resolveSmartChoice } from "../services/systemoneRouter.js";
-import { maybeHopRetry, activeWarpPortFor, acquireWarpPort, releaseWarpPort, isWarpTransportError, logWarpDiagnostic, healWarpAfterTransportFailure } from "@/lib/warp";
-import { maybeTorHopRetry, activeTorPortFor, isTorTransportError, logTorDiagnostic, healTorAfterTransportFailure } from "@/lib/tor";
+import { maybeHopRetry, activeWarpPortFor, acquireWarpPort, releaseWarpPort, isWarpTransportError, logWarpDiagnostic, healWarpAfterTransportFailure, getActiveEgress as getWarpEgress } from "@/lib/warp";
+import { maybeTorHopRetry, activeTorPortFor, isTorTransportError, logTorDiagnostic, healTorAfterTransportFailure, getActiveEgress as getTorEgress } from "@/lib/tor";
 import { detectClientTool } from "open-sse/utils/clientDetector.js";
+import { newRequestId, attemptContext, sanitizeProxyUrl, egressBlock } from "open-sse/utils/requestContext.js";
 import { CLAUDE_COMPACT_HEADER, CLAUDE_COMPACT_TRIGGERS, isValidClaudeCompactModel } from "@/shared/constants/cliTools.js";
+
+// Attempt numbers must stay unique per client request even when a combo fans
+// the same request across several members: each member's handleSingleModelChat
+// loop starts its own counter, so a shared counter keyed by the requestContext
+// object (which combo children inherit by reference) is what makes
+// requestId+attempt identify exactly one upstream call.
+const attemptCounters = new WeakMap();
+
+function nextAttemptNo(requestContext) {
+  if (!requestContext || typeof requestContext !== "object") return 1;
+  const n = (attemptCounters.get(requestContext) || 0) + 1;
+  attemptCounters.set(requestContext, n);
+  return n;
+}
+
+/**
+ * Summarize the proxy route a credential's connection is configured for.
+ *
+ * Preconditions: `credentials` is a resolved provider credential (or null).
+ * Postconditions: returns null when the connection carries no proxy at all
+ * (direct egress), otherwise a compact object describing the configured route.
+ * The transport proof — which tunnel actually carried the request — is attached
+ * later by proxyAwareFetch and merged over this by chatCore.
+ */
+function describeRoute(credentials) {
+  const psd = credentials?.providerSpecificData || {};
+  const proxyPoolId = psd.connectionProxyPoolId || null;
+  const rawUrl = psd.connectionProxyUrl || psd.vercelRelayUrl || "";
+  const routed = Boolean(proxyPoolId || psd.connectionProxyEnabled === true || rawUrl);
+  if (!routed) return null;
+  return {
+    proxyPoolId,
+    proxyUrl: sanitizeProxyUrl(rawUrl),
+    strictProxy: psd.strictProxy === true,
+  };
+}
 
 /**
  * Keep a retired WARP slot alive until this response's body fully settles,
@@ -171,7 +208,19 @@ export async function handleChat(request, clientRawRequest = null) {
   const bypassResponse = handleBypassRequest(body, modelStr, userAgent, !!settings.ccFilterNaming);
   if (bypassResponse) return bypassResponse.response || bypassResponse;
 
-  const context = { clientRawRequest, request, apiKey, settings, keyAccess, sessionId };
+  // One id per client request, shared by every retry attempt below (account
+  // fallback, WARP/Tor hop) so the dashboard can show the chain as one press.
+  // Inbound fields come from what the client sent, not from the upstream call.
+  const inboundHeaders = clientRawRequest?.headers || {};
+  const requestContext = {
+    requestId: newRequestId(),
+    inbound: {
+      endpoint: clientRawRequest?.endpoint || null,
+      ip: inboundHeaders["x-9r-real-ip"] || inboundHeaders["x-forwarded-for"] || null,
+      userAgent: inboundHeaders["user-agent"] || null,
+    },
+  };
+  const context = { clientRawRequest, request, apiKey, settings, keyAccess, sessionId, requestContext };
   const comboModels = await getComboModels(modelStr);
   if (comboModels) return handleChatCombo(body, modelStr, comboModels, context);
 
@@ -288,7 +337,7 @@ async function handleChatCombo(body, modelStr, comboModels, context) {
 }
 
 async function handleSingleModelChat(body, modelStr, context, requestedModel = null) {
-  const { clientRawRequest, request, apiKey, comboLookup, path } = context;
+  const { clientRawRequest, request, apiKey, comboLookup, path, requestContext } = context;
   if (path?.has(modelStr)) return errorResponse(HTTP_STATUS.BAD_REQUEST, "Circular combo reference");
   if (comboLookup && Object.hasOwn(comboLookup, modelStr) && !modelStr.includes("/")) {
     return handleChatCombo(body, modelStr, comboLookup[modelStr], context);
@@ -361,7 +410,23 @@ async function handleSingleModelChat(body, modelStr, context, requestedModel = n
     // Tor needs no blue-green refcount: SIGNAL NEWNYM leaves open streams on
     // their old circuit, so a single tunnel port serves every attempt.
     const torPort = warpPort ? null : await activeTorPortFor(credentials);
+    // Snapshot the egress identity BEFORE dispatching: a concurrent hop can
+    // cut over mid-flight, and this row must describe what this attempt rode.
+    // Taken here (not in chatCore) because only the chat loop resolves the
+    // credential's proxy pool and knows the hop counters.
+    const egress = warpPort
+      ? { ...getWarpEgress(), proxyPoolId: credentials.providerSpecificData?.connectionProxyPoolId || null }
+      : torPort
+        ? { ...getTorEgress(), proxyPoolId: credentials.providerSpecificData?.connectionProxyPoolId || null }
+        : null;
     const result = await handleChatCore({
+      context: attemptContext(requestContext, {
+        attempt: nextAttemptNo(requestContext),
+        warpHops,
+        torHops,
+        egress: egress ? { ...egress, block: egressBlock(egress.ip) } : null,
+        route: describeRoute(credentials),
+      }),
       body: { ...body, model: `${provider}/${model}` },
       modelInfo: { provider, model },
       accountChanged: excludeConnectionIds.size > 0,

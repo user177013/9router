@@ -50,6 +50,16 @@ const state = {
   starting: null,
   healing: null,          // in-flight heal restart promise (resolves bool) or null
   lastHealAt: 0,
+  // Egress identity serving new traffic. `activeIp` is deliberately separate
+  // from `lastIp`: a hop probes the inactive slot and updates lastIp before
+  // deciding whether to cut over, so lastIp can name a discarded slot. These
+  // two only move when the slot serving traffic actually changes.
+  // `identitySeq` is a monotonic id bumped only when the egress IP changes, so
+  // request details can tell "same IP" from "new IP" by comparing seq values.
+  // In-memory like the rest of state: a process restart starts over at 0.
+  identitySeq: 0,
+  activeIp: null,
+  activeSince: null,
 };
 const restartTimers = new Map(); // port -> timeout (auto-restart of active slot)
 const retireTimers = new Map();  // port -> timeout (drain backstop)
@@ -327,8 +337,24 @@ async function bootTunnel(port) {
   }
   state.lastIp = trace.ip;
   state.lastError = null;
+  // A boot on the *active* slot replaces whatever identity is serving new
+  // traffic; a boot on the inactive slot during a hop must not move the
+  // active identity until the cutover below decides to keep it.
+  if (port === state.activePort) noteActiveEgress(trace.ip);
   log("START", `tunnel up via ${urlFor(port)} | egress ${trace.ip}`);
   return trace;
+}
+
+// Record the egress IP now serving new traffic. Bumps identitySeq only when
+// the IP actually changed: a heal restart reuses the same wgcf profile, so it
+// keeps the same identity (same seq, same IP) rather than looking like a hop.
+function noteActiveEgress(ip) {
+  if (!ip) return;
+  if (state.activeIp !== ip) {
+    state.identitySeq += 1;
+    state.activeIp = ip;
+    state.activeSince = new Date().toISOString();
+  }
 }
 
 async function start(port) {
@@ -483,6 +509,7 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
   if (last.ok && !last.samePrefix) {
     // Cutover: the fresh identity now serves new traffic; the old slot drains.
     state.activePort = newPort;
+    noteActiveEgress(last.ip);
     scheduleRetire(oldPort);
     log("HOP", `cutover active ${urlFor(oldPort)} → ${urlFor(newPort)} (old drains on in-flight)`);
   } else {
@@ -537,6 +564,24 @@ export function getActiveWarpPort() {
   return state.activePort;
 }
 
+/**
+ * Immutable snapshot of the egress identity currently serving new traffic.
+ * Preconditions: none. Postconditions: returns a plain object (never throws);
+ * `ip`/`since` may be null before the first successful boot. Callers must take
+ * this *before* the request is dispatched: a concurrent hop can change the
+ * active slot mid-flight, and the snapshot then correctly describes what was
+ * selected.
+ */
+export function getActiveEgress() {
+  return {
+    type: "warp",
+    port: state.activePort,
+    identitySeq: state.identitySeq,
+    ip: state.activeIp,
+    since: state.activeSince,
+  };
+}
+
 export function getActiveWarpUrl() {
   return urlFor(state.activePort);
 }
@@ -581,6 +626,8 @@ export function getStatus() {
     lastHealAt: state.lastHealAt ? new Date(state.lastHealAt).toISOString() : null,
     lastIp: state.lastIp,
     lastError: state.lastError,
+    identitySeq: state.identitySeq,
+    identitySince: state.activeSince,
     dataDir: dir,
   };
 }

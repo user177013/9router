@@ -1027,19 +1027,6 @@ export default function ProxyPoolsPage() {
                                     {pool.type === "tor" && (
                                       <>
                                         <button
-                                          onClick={handleTorHop}
-                                          className="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
-                                          title="New circuit (SIGNAL NEWNYM)"
-                                          disabled={torHopping}
-                                        >
-                                          <span
-                                            className="material-symbols-outlined text-[18px]"
-                                            style={torHopping ? { animation: "spin 1s linear infinite" } : undefined}
-                                          >
-                                            {torHopping ? "progress_activity" : "swap_horiz"}
-                                          </span>
-                                        </button>
-                                        <button
                                           onClick={handleTorReconnect}
                                           className="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
                                           title="Reconnect Tor"
@@ -1050,6 +1037,19 @@ export default function ProxyPoolsPage() {
                                             style={torReconnecting ? { animation: "spin 1s linear infinite" } : undefined}
                                           >
                                             {torReconnecting ? "progress_activity" : "restart_alt"}
+                                          </span>
+                                        </button>
+                                        <button
+                                          onClick={handleTorHop}
+                                          className="p-2 rounded hover:bg-black/5 dark:hover:bg-white/5 text-text-muted hover:text-primary"
+                                          title="New circuit (SIGNAL NEWNYM)"
+                                          disabled={torHopping}
+                                        >
+                                          <span
+                                            className="material-symbols-outlined text-[18px]"
+                                            style={torHopping ? { animation: "spin 1s linear infinite" } : undefined}
+                                          >
+                                            {torHopping ? "progress_activity" : "swap_horiz"}
                                           </span>
                                         </button>
                                       </>

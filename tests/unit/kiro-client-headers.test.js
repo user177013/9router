@@ -1,6 +1,6 @@
 import { createHash } from "crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { KIRO_IDE_VERSION } from "../../open-sse/config/kiroClient.js";
+import { getKiroIdeVersion, KIRO_IDE_FALLBACK_VERSION } from "../../open-sse/utils/kiroIdeVersion.js";
 import { buildKiroIdentityHeaders } from "../../open-sse/shared/kiroIdentity.js";
 import { KiroExecutor } from "../../open-sse/executors/kiro.js";
 import { resolveKiroModels, clearKiroModelCache } from "../../open-sse/services/kiroModels.js";
@@ -15,7 +15,7 @@ const credentials = {
 };
 
 function expectIdentity(headers, seed, api = "codewhispererruntime") {
-  const identity = `KiroIDE-${KIRO_IDE_VERSION}-${fingerprint(seed)}`;
+  const identity = `KiroIDE-${getKiroIdeVersion()}-${fingerprint(seed)}`;
   expect(headers["User-Agent"]).toContain(identity);
   expect(headers["User-Agent"]).toContain(`api/${api}#1.0.0`);
   expect(headers["x-amz-user-agent"]).toBe(`aws-sdk-js/1.0.0 ${identity}`);
@@ -29,8 +29,8 @@ afterEach(() => {
 });
 
 describe("Kiro client identity", () => {
-  it("uses the stable IDE version in both headers without changing the SDK version", () => {
-    expect(KIRO_IDE_VERSION).toBe("1.4.154");
+  it("uses the live IDE version in both headers without changing the SDK version", () => {
+    expect(getKiroIdeVersion()).toBe(KIRO_IDE_FALLBACK_VERSION);
     const headers = buildKiroIdentityHeaders(credentials);
     expectIdentity(headers, "test-client-id");
     expect(headers["User-Agent"]).toContain("api/codewhispererruntime#1.0.0");

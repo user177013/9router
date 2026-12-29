@@ -13,7 +13,7 @@ vi.mock("../../open-sse/utils/proxyFetch.js", async (importOriginal) => ({
   proxyAwareFetch: (...args) => proxyFetchMock(...args),
 }));
 
-const { KIRO_IDE_VERSION } = await import("../../open-sse/config/kiroClient.js");
+const { getKiroIdeVersion } = await import("../../open-sse/utils/kiroIdeVersion.js");
 const { buildKiroIdentityHeaders } = await import("../../open-sse/shared/kiroIdentity.js");
 const { KiroExecutor } = await import("../../open-sse/executors/kiro.js");
 const { resolveKiroModels, clearKiroModelCache } = await import("../../open-sse/services/kiroModels.js");
@@ -44,8 +44,9 @@ function headerValue(headers, name) {
 function expectCurrentIdentity(headers) {
   const ua = headerValue(headers, "user-agent");
   const amz = headerValue(headers, "x-amz-user-agent");
-  expect(ua).toMatch(new RegExp(`KiroIDE-${KIRO_IDE_VERSION.replace(/\./g, "\\.")}-[0-9a-f]{64}$`));
-  expect(amz).toMatch(new RegExp(`^aws-sdk-js/1\\.0\\.0 KiroIDE-${KIRO_IDE_VERSION.replace(/\./g, "\\.")}-[0-9a-f]{64}$`));
+  const v = getKiroIdeVersion().replace(/\./g, "\\.");
+  expect(ua).toMatch(new RegExp(`KiroIDE-${v}-[0-9a-f]{64}$`));
+  expect(amz).toMatch(new RegExp(`^aws-sdk-js/1\\.0\\.0 KiroIDE-${v}-[0-9a-f]{64}$`));
   expect(ua).not.toContain("kiro-ide/");
   return { ua, amz };
 }
@@ -62,7 +63,7 @@ afterEach(() => {
 
 describe("Kiro client identity (#5613)", () => {
   it("advertises an IDE version above both the current and the 2027-01-15 floor", () => {
-    expect(semverAtLeast(KIRO_IDE_VERSION, "0.12.291")).toBe(true);
+    expect(semverAtLeast(getKiroIdeVersion(), "0.12.291")).toBe(true);
   });
 
   it("derives a stable per-account machine id without leaking credentials", () => {

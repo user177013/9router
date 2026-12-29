@@ -1,4 +1,5 @@
 import { ERROR_RULES, BACKOFF_CONFIG, TRANSIENT_COOLDOWN_MS } from "../config/errorConfig.js";
+import { isKiroVersionGateMessage } from "../utils/kiroIdeVersion.js";
 
 /**
  * Calculate exponential backoff cooldown for rate limits (429)
@@ -30,6 +31,13 @@ export function checkFallbackError(status, errorText, backoffLevel = 0, provider
   const lowerError = errorText
     ? (typeof errorText === "string" ? errorText : JSON.stringify(errorText)).toLowerCase()
     : "";
+
+  // Kiro's client-version gate refusal is about the advertised IDE build, not
+  // the credential: cooling the account down would hide "update the client"
+  // behind a lock and evict a healthy connection. Surface it for this request.
+  if (isKiroVersionGateMessage(lowerError)) {
+    return { shouldFallback: false, cooldownMs: 0, requestScoped: true };
+  }
 
   for (const rule of ERROR_RULES) {
     if (rule.provider && rule.provider !== provider) continue;

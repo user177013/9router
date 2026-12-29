@@ -10,6 +10,7 @@ import {
 } from "../config/runtimeConfig.js";
 import { dbg } from "./debugLog.js";
 import { ensureClaudeCliVersion, applyClaudeCliVersion } from "./claudeCliVersion.js";
+import { ensureKiroIdeVersion, applyKiroIdeVersion, hasKiroIdentityHeader } from "./kiroIdeVersion.js";
 import { attachRoute } from "./requestContext.js";
 
 const CLAUDE_UA_PROBE = /claude-cli\/\d/;
@@ -506,6 +507,14 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   if (hasClaudeCliHeader(options?.headers)) {
     void ensureClaudeCliVersion(rawFetch);
     options = { ...options, headers: applyClaudeCliVersion(options.headers) };
+  }
+  // Keep the advertised Kiro IDE build current: Kiro's client-version gate
+  // rejects a stale KiroIDE-<version> identity. Same fail-open background refresh;
+  // the feed request carries no Kiro identity, so the patched global fetch below
+  // cannot recurse into this branch.
+  if (hasKiroIdentityHeader(options?.headers)) {
+    void ensureKiroIdeVersion();
+    options = { ...options, headers: applyKiroIdeVersion(options.headers) };
   }
   const targetUrl = typeof url === "string" ? url : url.toString();
 

@@ -26,6 +26,7 @@
 - **Usage**: `/api/usage/request-details` returns full request/response payloads by default for live debugging. Set `REDACT_REQUEST_PAYLOADS=true` to restore the v0.5.59 redaction (payload fields replaced with `{ redacted: true }`).
  
 ## Fixes
+- **Kiro**: resolve the advertised `KiroIDE-<version>` identity live from Kiro's own update feed (polled at start and every 24h, rechecked right away when the version gate fires, `KIRO_IDE_VERSION` overrides) so a stale hardcoded build can no longer trigger "This version of Kiro is no longer supported"; a gate rejection now stops host fallback, skips the token refresh, and no longer cools the account down as an auth failure.
 - **OpenCode**: mint a synthetic free-lane environment identity per downstream client and rotate it alongside the session when quota rejection requires a fresh identity.
 - **WARP**: test pools against the active tunnel slot and persist transport diagnostics.
 - **OpenCode**: match current tool-definition gates, conceal the blocked dispatch trio, and show retry-after reset times and deleted models clearly.

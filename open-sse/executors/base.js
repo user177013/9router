@@ -181,7 +181,7 @@ export class BaseExecutor {
         // Subclass may veto any further retry/fallback (e.g. a per-request budget on
         // upstream 429s), in which case this response goes back to the caller as-is.
         const retryAllowed = this.beforeUpstreamRetry
-          ? await this.beforeUpstreamRetry(response, { model, body, credentials, urlIndex, transformedBody })
+          ? await this.beforeUpstreamRetry(response, { model, body, credentials, urlIndex, transformedBody, log })
           : true;
 
         if (retryAllowed && await tryRetry(urlIndex, response.status, `status ${response.status}`, response)) {

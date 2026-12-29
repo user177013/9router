@@ -1,10 +1,9 @@
 // Kiro IDE identity sent on every Kiro / Amazon Q call. Kiro's client-version gate
 // (since 2026-11-09; the floor rises to IDE 0.12.291 on 2027-01-15) rejects older
 // identities such as `kiro-ide/1.0.0` with "This version of Kiro is no longer
-// supported" (#5613). Current stable IDE release per the official update metadata
-// (published 2026-11-10):
-// https://prod.download.desktop.kiro.dev/stable/metadata-linux-x64-stable.json
-export const KIRO_IDE_VERSION = "1.4.154";
+// supported" (#5613). The IDE build advertised in that identity is resolved live
+// by utils/kiroIdeVersion.js from Kiro's own update feed, because the gate tracks
+// Kiro's weekly-ish release cadence.
 export const KIRO_SDK_VERSION = "1.0.0";
 export const KIRO_AGENT_OS = "windows";
 export const KIRO_AGENT_OS_VERSION = "10.0.26200";

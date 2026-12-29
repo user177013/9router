@@ -7,12 +7,17 @@
 
 import { AWS_REGION_PATTERN } from "../config/awsConstants.js";
 import { KIRO_RUNTIME_REGIONS } from "../config/kiroConstants.js";
+import { getKiroIdeVersion } from "./kiroIdeVersion.js";
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
 
 export const KIRO_RESPONSES_DEFAULT_HOST = "https://runtime.us-east-1.kiro.dev/v1/responses";
-export const KIRO_IDE_ACP_USER_AGENT = "KiroIDE-1.4.154-KiroIDE/acp-client";
+
+/** ACP client User-Agent for CreateResponse, pinned to the live Kiro IDE version. */
+export function buildKiroIdeAcpUserAgent() {
+  return `KiroIDE-${getKiroIdeVersion()}-KiroIDE/acp-client`;
+}
 
 /**
  * Build CreateResponse API URL for the configured AWS region.
@@ -167,7 +172,7 @@ export function buildKiroCreateResponseHeaders({ credentials, body }) {
     Authorization: `Bearer ${token}`,
     "x-amzn-kiro-origin": "AI_EDITOR",
     "x-amzn-codewhisperer-optout": "true",
-    "User-Agent": KIRO_IDE_ACP_USER_AGENT,
+    "User-Agent": buildKiroIdeAcpUserAgent(),
     "x-amzn-kiro-attempt": "1;max=3"
   };
 

@@ -21,6 +21,7 @@ import { STREAM_FIRST_CHUNK_TIMEOUT_MS } from "../config/runtimeConfig.js";
 import { AWS_EVENTSTREAM } from "../config/awsConstants.js";
 import { crc32, parseEventFrame } from "../utils/awsEventStream.js";
 import { buildKiroIdentityHeaders } from "../shared/kiroIdentity.js";
+import { isKiroVersionGateMessage, noteKiroVersionGate } from "../utils/kiroIdeVersion.js";
 
 const KIRO_REPAIR_BUFFER_MAX_BYTES = 8 * 1024 * 1024;
 // Regions per service host; a region outside the set is never spliced into the hostname.
@@ -67,6 +68,27 @@ const RESULT_EVIDENCE = /(?:顯示|發現|因此|成功|失敗|正常|無錯誤|
 function envPositiveInt(name, fallback) {
   const parsed = Number.parseInt(process.env?.[name] || "", 10);
   return Number.isFinite(parsed) && parsed > 0 ? parsed : fallback;
+}
+
+// Read an upstream error body once and keep it readable for later callers.
+// proxyAwareFetch's MITM-bypass path (used for the q.* / codewhisperer.* hosts)
+// returns a plain object with no clone() whose text() drains the socket, so the
+// gate check and parseUpstreamError must share a single read.
+function peekErrorBody(response) {
+  if (!response || response.ok || typeof response !== "object") return Promise.resolve("");
+  if (!response._kiroBodyPeek) {
+    const canClone = typeof response.clone === "function";
+    const read = canClone
+      ? () => response.clone().text()
+      : typeof response.text === "function" ? response.text.bind(response) : async () => "";
+    const pending = Promise.resolve().then(read).then((text) => (typeof text === "string" ? text : ""), () => "");
+    response._kiroBodyPeek = pending;
+    if (!canClone) {
+      response.text = () => pending;
+      response.json = async () => JSON.parse(await pending);
+    }
+  }
+  return response._kiroBodyPeek;
 }
 
 function concatChunks(chunks, totalBytes) {
@@ -349,6 +371,18 @@ export class KiroExecutor extends BaseExecutor {
       || (hasFallback && KIRO_ENDPOINT_FALLBACK_STATUSES.has(status));
   }
 
+  // A client-version gate refusal (403/400 FEATURE_NOT_SUPPORTED) is identical
+  // on every surface, so stop the host fallback here. Mark the response so the
+  // caller skips token refresh, and recheck Kiro's update feed right away.
+  async beforeUpstreamRetry(response, { log } = {}) {
+    if (!response || response.ok) return true;
+    const body = await peekErrorBody(response);
+    if (!isKiroVersionGateMessage(body)) return true;
+    response._kiroVersionGate = true;
+    noteKiroVersionGate(body, log);
+    return false;
+  }
+
   transformRequest(model, body, stream, credentials) {
     return body;
   }
@@ -423,6 +457,14 @@ export class KiroExecutor extends BaseExecutor {
       }
     }
 
+    if (result?.response && !result.response.ok) {
+      const body = await peekErrorBody(result.response);
+      if (isKiroVersionGateMessage(body)) {
+        result.response._kiroVersionGate = true;
+        noteKiroVersionGate(body, args.log);
+      }
+    }
+
     if (result?.response?.ok) {
       // KIRO_INTEGRITY_GATE=off streams through, forfeiting the tool-call repair retry.
       if (process.env.KIRO_INTEGRITY_GATE === "off") {
@@ -474,6 +516,11 @@ export class KiroExecutor extends BaseExecutor {
     }
 
     if (!response.ok) {
+      const body = await peekErrorBody(response);
+      if (isKiroVersionGateMessage(body)) {
+        response._kiroVersionGate = true;
+        noteKiroVersionGate(body, log);
+      }
       log?.warn?.("KIRO", `CreateResponse returned status ${response.status}`);
       return { response, url, headers, transformedBody: crBody };
     }

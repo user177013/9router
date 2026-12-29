@@ -28,5 +28,7 @@ export async function register() {
     // Fire-and-forget: boot must never wait on the lookup timeout.
     const { ensureOpencodeCliVersion } = await import("open-sse/utils/opencodeCliVersion.js");
     void ensureOpencodeCliVersion().catch(() => {});
+    const { ensureKiroIdeVersion } = await import("open-sse/utils/kiroIdeVersion.js");
+    void ensureKiroIdeVersion().catch(() => {});
   }
 }

@@ -1,12 +1,12 @@
 import { createHash } from "crypto";
 import {
-  KIRO_IDE_VERSION,
   KIRO_SDK_VERSION,
   KIRO_AGENT_OS,
   KIRO_AGENT_OS_VERSION,
   KIRO_NODE_VERSION,
   KIRO_SDK_CLIENTS,
 } from "../config/kiroClient.js";
+import { getKiroIdeVersion } from "../utils/kiroIdeVersion.js";
 
 /**
  * The User-Agent pair the Kiro IDE sends, shared by every Kiro / Amazon Q call so
@@ -28,7 +28,7 @@ export function buildKiroIdentityHeaders(credentials, client = "runtime") {
     || "kiro-anonymous";
   const machineId = createHash("sha256").update(String(seed)).digest("hex");
   const { api, metrics } = KIRO_SDK_CLIENTS[client] || KIRO_SDK_CLIENTS.runtime;
-  const identity = `KiroIDE-${KIRO_IDE_VERSION}-${machineId}`;
+  const identity = `KiroIDE-${getKiroIdeVersion()}-${machineId}`;
 
   return {
     "User-Agent":

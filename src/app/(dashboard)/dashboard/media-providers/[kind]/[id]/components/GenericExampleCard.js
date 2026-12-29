@@ -43,11 +43,13 @@ export function GenericExampleCard({ providerId, kind }) {
   const safeExConfig = exConfig || {};
   const formats = kind === "webFetch" ? AI_PROVIDERS[providerId]?.fetchConfig?.formats : null;
   const hasFormats = Array.isArray(formats) && formats.length > 0;
-  const extraFields = (safeExConfig.extraFields || []).map((field) => (
-    field.key === "format" && hasFormats
-      ? { ...field, options: formats, default: formats.includes(field.default) ? field.default : formats[0] }
-      : field
-  ));
+  const providerOverrides = safeExConfig.extraFieldsByProvider?.[providerId] || {};
+  const extraFields = (safeExConfig.extraFields || []).map((field) => {
+    const base = providerOverrides[field.key] ? { ...field, ...providerOverrides[field.key] } : field;
+    return base.key === "format" && hasFormats
+      ? { ...base, options: formats, default: formats.includes(base.default) ? base.default : formats[0] }
+      : base;
+  });
 
   // Get models for this kind (e.g., type="image")
   const kindModels = getModelsByProviderId(providerId).filter((m) => getModelKind(m) === kind);

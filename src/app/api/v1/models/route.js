@@ -294,6 +294,7 @@ function inferKindFromUnknownModelId(modelId) {
   const lower = String(modelId).toLowerCase();
   if (/embed/.test(lower)) return "embedding";
   if (/tts|speech|audio|voice/.test(lower)) return "tts";
+  if (/(^|[-_/])(video|veo|sora|kling|seedance|runway)([-_/]|$)/.test(lower)) return "video";
   if (/image|imagen|dall-?e|flux|sdxl|sd-|stable-diffusion/.test(lower)) return "image";
   return LLM_KIND;
 }

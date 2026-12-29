@@ -654,6 +654,7 @@ function nonChatKind(model, id) {
   if (/^(whisper|gpt-.*-transcribe)/i.test(id)) return "stt";
   if (/^(tts-|gpt-.*-tts)/i.test(id)) return "tts";
   if (/^(gpt-image|dall-e|imagen-|flux-)|-image(-preview)?$/i.test(id)) return "image";
+  if (/^(sora|veo|kling|seedance|agnes-video)|-video(-preview)?$/i.test(id)) return "video";
   return null;
 }
 

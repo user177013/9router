@@ -1,6 +1,7 @@
 # Unreleased
  
 ## Features
+- **Agnes AI**: add Agnes image (`agnes-image-2.5-flash`, `agnes-image-2.1-flash`, `agnes-image-2.0-flash`) and video (`agnes-video-2.5`, `agnes-video-2.5-flash`, `agnes-video-3.0-preview`) models to the Media Providers tab with dedicated image and video adapters, including Agnes's `extra_body` request quirks and `/agnesapi` polling.
 - **Tor**: add a Tor proxy pool engine alongside WARP — local `tor` daemon with HTTP CONNECT tunnel (127.0.0.1:42911) and control port (127.0.0.1:42912), best-effort circuit rotation on 429 via `SIGNAL NEWNYM`, on-demand **New circuit** and **Reconnect** actions, transport-failure self-heal, and Tor Expert Bundle auto-install (pinned version, SHA-256 verified against dist.torproject.org checksums) with `9router tor setup`. WARP is unchanged so both pool types can coexist.
 - **Combos**: add a **Random** routing strategy that shuffles combo members per request and retries remaining members in random order on failure.
 - **API keys**: add a one-click **Create 24h Key** action on the endpoint page that creates a disposable key expiring after 24 hours and copies it to the clipboard, falling back to the created-key dialog if clipboard access is blocked; also add a **24 hours** expiry preset to the standard create/edit key forms.

@@ -34,12 +34,26 @@ export default {
     { id: "agnes-2.5-pro-beta", name: "Agnes 2.5 Pro Beta" },
     { id: "agnes-3.0-flash", name: "Agnes 3.0 Flash" },
     { id: "agnes-sys1-1.0", name: "Agnes System One 1.0", kind: "systemone" },
+    { id: "agnes-image-2.5-flash", name: "Agnes Image 2.5 Flash", params: ["size", "ratio", "response_format"], capabilities: ["text2img", "edit", "multiImage"], kind: "image" },
+    { id: "agnes-image-2.1-flash", name: "Agnes Image 2.1 Flash", params: ["size", "ratio", "response_format"], capabilities: ["text2img", "edit", "multiImage"], kind: "image" },
+    { id: "agnes-image-2.0-flash", name: "Agnes Image 2.0 Flash", params: ["size", "response_format"], capabilities: ["text2img", "edit", "multiImage"], kind: "image" },
+    { id: "agnes-video-2.5", name: "Agnes Video 2.5", params: ["mode", "seconds", "size", "aspect_ratio", "seed", "image", "images"], kind: "video" },
+    { id: "agnes-video-2.5-flash", name: "Agnes Video 2.5 Flash", params: ["mode", "seconds", "size", "aspect_ratio", "seed", "image", "images"], kind: "video" },
+    { id: "agnes-video-3.0-preview", name: "Agnes Video 3.0 Preview", params: ["mode", "seconds", "size", "aspect_ratio", "seed"], kind: "video" },
   ],
-  serviceKinds: ["llm", "systemone"],
+  serviceKinds: ["llm", "systemone", "image", "video"],
   systemoneConfig: {
     baseUrl: "https://apihub.agnes-ai.com/v1/systemone",
     authType: "apikey",
     authHeader: "bearer",
+  },
+  // Docs: https://wiki.agnes-ai.com/en/docs/agnes-image-2-5-flash
+  imageConfig: { baseUrl: "https://apihub.agnes-ai.com/v1/images/generations" },
+  // Async video jobs: POST /v1/videos then GET /agnesapi?video_id=&model_name=.
+  // Docs: https://wiki.agnes-ai.com/en/docs/agnes-video-2-5
+  videoConfig: {
+    baseUrl: "https://apihub.agnes-ai.com/v1/videos",
+    queryUrl: "https://apihub.agnes-ai.com/agnesapi",
   },
   passthroughModels: true,
 };

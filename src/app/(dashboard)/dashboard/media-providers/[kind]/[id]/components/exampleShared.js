@@ -43,6 +43,7 @@ export const KIND_EXAMPLE_CONFIG = {
     extraFields: [
       { key: "n", label: "n", type: "number", default: 1, min: 1, max: 4 },
       { key: "size", label: "Size", type: "select", default: "auto", options: ["auto", "1024x1024", "1024x1536", "1536x1024", "1024x1792", "1792x1024"] },
+      { key: "ratio", label: "Ratio", type: "select", default: "", options: ["", "1:1", "3:4", "4:3", "16:9", "9:16", "2:3", "3:2", "21:9"] },
       { key: "quality", label: "Quality", type: "select", default: "auto", options: ["auto", "low", "medium", "high", "standard", "hd"] },
       { key: "background", label: "Background", type: "select", default: "auto", options: ["auto", "transparent", "opaque"] },
       { key: "style", label: "Style", type: "select", default: "", options: ["", "vivid", "natural"] },
@@ -52,6 +53,12 @@ export const KIND_EXAMPLE_CONFIG = {
       { key: "watermark", label: "Watermark", type: "boolean", default: true },
       { key: "prompt_extend", label: "Prompt Extend", type: "boolean", default: true },
     ],
+    // Provider-only option overrides (e.g. Agnes takes 1K–4K size tiers).
+    extraFieldsByProvider: {
+      agnes: {
+        size: { options: ["auto", "1K", "2K", "3K", "4K", "1024x1024", "1024x768", "768x1024"] },
+      },
+    },
   },
   imageToText: {
     inputLabel: "Image URL",
@@ -71,6 +78,14 @@ export const KIND_EXAMPLE_CONFIG = {
       // Image-to-video (muse-web and other executor-driven providers):
       // an image URL or an uploaded file (sent as a data: URL).
       { key: "image", label: "Image (URL or upload)", type: "image", default: "" },
+      // Job controls — defaults stay empty so a provider only receives a field
+      // when the user picks one (and only models listing it in `params` show it).
+      { key: "mode", label: "Mode", type: "select", default: "", options: ["", "text", "keyframe", "reference"] },
+      { key: "seconds", label: "Seconds", type: "select", default: "", options: ["", "4", "5", "6", "7", "8", "9", "10", "11", "12"] },
+      { key: "size", label: "Size", type: "select", default: "", options: ["", "720P", "1080P", "1K", "2K"] },
+      { key: "aspect_ratio", label: "Aspect ratio", type: "select", default: "", options: ["", "16:9", "9:16", "1:1", "4:3", "3:4", "21:9"] },
+      { key: "seed", label: "Seed", type: "number", default: "" },
+      { key: "images", label: "Ref images", type: "text", default: "", placeholder: "Reference image URLs (space or newline separated)" },
     ],
   },
   music: {

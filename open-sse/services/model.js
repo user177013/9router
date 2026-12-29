@@ -146,6 +146,8 @@ const MODEL_PREFIX_PROVIDERS = [
   [/^gpt-/, "openai"],
   [/^o[134]/, "openai"],
   [/^deepseek-/, "openrouter"],
+  // Bare Agnes media/chat ids (agnes-image-*, agnes-video-*) belong to Agnes, not openai.
+  [/^agnes-/, "agnes"],
 ];
 
 /**

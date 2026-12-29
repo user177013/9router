@@ -13,6 +13,7 @@ import nvidia from "./nvidia.js";
 import runwayml from "./runwayml.js";
 import cloudflareAi from "./cloudflareAi.js";
 import antigravity from "./antigravity.js";
+import agnes from "./agnes.js";
 import museWeb from "./muse-web.js";
 import chatgptWeb from "./chatgpt-web.js";
 import geminiWeb from "./gemini-web.js";
@@ -29,6 +30,7 @@ const ADAPTERS = {
   xai: createOpenAIAdapter("xai"),
   sensenova: createOpenAIAdapter("sensenova"),
   "sensenova-intl": createOpenAIAdapter("sensenova-intl"),
+  agnes,
   gemini,
   codex,
   sdwebui,

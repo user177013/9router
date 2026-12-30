@@ -171,7 +171,11 @@ export default function RequestDetailsTab() {
     try {
       const res = await fetch("/api/usage/providers");
       const data = await res.json();
-      setProviders(data.providers || []);
+      // The API returns providers in DB insertion order; the filter dropdown must be alphabetical by label.
+      const sorted = [...(data.providers || [])].sort((a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base" })
+      );
+      setProviders(sorted);
 
       const cache = await fetchProviderNames();
       setProviderNameCache(cache.providerNameCache);

@@ -331,6 +331,14 @@ export function diagnoseWgcfFailure(stage, errorText) {
   });
 }
 
+// True when the child could not be launched at all (Node reports ENOENT on
+// spawn). A running child that merely complains about a missing file, or a
+// missing control cookie discovered by the readiness probe, is a different
+// failure and must keep its own diagnosis.
+function isSpawnMissing(exit) {
+  return exit?.error?.code === "ENOENT";
+}
+
 function errorInfo(error) {
   let current = error;
   let code = null;
@@ -360,7 +368,7 @@ export function diagnoseWarpReadiness({ port, timeoutSeconds = 25, outcome = {},
     .join("\n");
   if (PERMISSION_RE.test(stderr)) return diagnosePermission("warp", port);
   if (PORT_IN_USE_RE.test(stderr)) return diagnosePortInUse("warp", [port], { envVar: "WARP_PROXY_PORT" });
-  if (/\bENOENT\b|no such file or directory|executable file not found|cannot find the file/i.test(stderr)) {
+  if (isSpawnMissing(exit)) {
     return diagnoseBinaryMissing("warp", {
       binDir: "the 9Router data folder",
       setupCommand: "9router warp setup",
@@ -570,7 +578,10 @@ export function diagnoseTorReadiness({
       controlEnvVar: "TOR_CONTROL_PORT",
     });
   }
-  if (/\bENOENT\b|no such file or directory|executable file not found|cannot find the file/i.test(stderr)) {
+  // Only a spawn-level ENOENT means the daemon is absent. Text matching on
+  // stderr misfires when a present tor binary reports its own missing file
+  // (torrc, log, control cookie).
+  if (isSpawnMissing(exit)) {
     return diagnoseBinaryMissing("tor", {
       binDir: "the 9Router data folder",
       setupCommand: "9router tor setup",

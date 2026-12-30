@@ -163,30 +163,57 @@ function quoteTorrcPath(value) {
   return `"${String(value).replace(/\\/g, "/").replace(/"/g, "")}"`;
 }
 
+// tor strips quotes for plain path options (DataDirectory, CookieAuthFile) but
+// not for the `Log ... file` destination: the quotes become part of the
+// filename, so tor cannot open the log ("Invalid argument" on Windows) and
+// exits on config validation. Unquoted is safe even with spaces because the
+// directive consumes the rest of the line.
+export function torrcLogPath(value) {
+  return String(value).replace(/\\/g, "/").replace(/"/g, "");
+}
+
+// Preconditions: `proxyPort`/`controlPort` are free loopback ports; paths are
+//   absolute.
+// Postconditions: returns the torrc lines for one engine instance. GeoIP
+//   entries are only emitted when the databases exist beside `binaryPath`.
+export function buildTorrcLines({
+  dataDirPath = dataDir,
+  cookieFilePath = cookiePath,
+  logFilePath = logPath,
+  proxyPort = state.proxyPort,
+  controlPort = state.controlPort,
+  binaryPath = null,
+} = {}) {
+  const lines = [
+    `DataDirectory ${quoteTorrcPath(dataDirPath)}`,
+    `HTTPTunnelPort 127.0.0.1:${proxyPort}`,
+    "SocksPort 0",
+    `ControlPort 127.0.0.1:${controlPort}`,
+    "CookieAuthentication 1",
+    `CookieAuthFile ${quoteTorrcPath(cookieFilePath)}`,
+    `Log notice file ${torrcLogPath(logFilePath)}`,
+    "SafeLogging 1",
+    "AvoidDiskWrites 1",
+  ];
+
+  // GeoIP databases live beside the bundle binary; a system tor has its own.
+  if (binaryPath) {
+    const bundleDir = path.dirname(path.dirname(binaryPath));
+    const geoip = path.join(bundleDir, "data", "geoip");
+    const geoip6 = path.join(bundleDir, "data", "geoip6");
+    if (fs.existsSync(geoip)) lines.push(`GeoIPFile ${quoteTorrcPath(geoip)}`);
+    if (fs.existsSync(geoip6)) lines.push(`GeoIPv6File ${quoteTorrcPath(geoip6)}`);
+  }
+  return lines;
+}
+
 // One torrc per engine. Only HTTPTunnelPort is opened: every 9router consumer
 // (undici ProxyAgent, proxy tests, wreq-js) speaks HTTP CONNECT, while
 // SocksPort 0 avoids colliding with a system Tor on 9050.
 function writeTorrc(bin) {
   fs.mkdirSync(dir, { recursive: true });
   fs.mkdirSync(dataDir, { recursive: true });
-  const lines = [
-    `DataDirectory ${quoteTorrcPath(dataDir)}`,
-    `HTTPTunnelPort 127.0.0.1:${state.proxyPort}`,
-    "SocksPort 0",
-    `ControlPort 127.0.0.1:${state.controlPort}`,
-    "CookieAuthentication 1",
-    `CookieAuthFile ${quoteTorrcPath(cookiePath)}`,
-    `Log notice file ${quoteTorrcPath(logPath)}`,
-    "SafeLogging 1",
-    "AvoidDiskWrites 1",
-  ];
-
-  // GeoIP databases live beside the bundle binary; a system tor has its own.
-  const bundleDir = path.dirname(path.dirname(bin));
-  const geoip = path.join(bundleDir, "data", "geoip");
-  const geoip6 = path.join(bundleDir, "data", "geoip6");
-  if (fs.existsSync(geoip)) lines.push(`GeoIPFile ${quoteTorrcPath(geoip)}`);
-  if (fs.existsSync(geoip6)) lines.push(`GeoIPv6File ${quoteTorrcPath(geoip6)}`);
+  const lines = buildTorrcLines({ binaryPath: bin });
 
   fs.writeFileSync(torrcPath, `${lines.join("\n")}\n`);
 }
@@ -204,21 +231,25 @@ function spawnEnv(bin) {
 }
 
 function spawnChild(bin) {
+  // tor writes its log to stdout on Windows (stderr stays empty), so both
+  // streams feed the diagnostic tail.
   const child = spawn(bin, ["-f", torrcPath], {
     cwd: dir,
     env: spawnEnv(bin),
     windowsHide: true,
-    stdio: ["ignore", "ignore", "pipe"],
+    stdio: ["ignore", "pipe", "pipe"],
   });
   const runtime = { child, startedAt: new Date().toISOString(), stderr: "", exit: null };
   state.child = runtime;
   state.startedAt = runtime.startedAt;
   state.stderr = "";
-  child.stderr?.setEncoding("utf8");
-  child.stderr?.on("data", (chunk) => {
-    runtime.stderr = `${runtime.stderr}${chunk}`.slice(-MAX_STDERR_CHARS);
-    state.stderr = runtime.stderr;
-  });
+  for (const stream of [child.stdout, child.stderr]) {
+    stream?.setEncoding("utf8");
+    stream?.on("data", (chunk) => {
+      runtime.stderr = `${runtime.stderr}${chunk}`.slice(-MAX_STDERR_CHARS);
+      state.stderr = runtime.stderr;
+    });
+  }
   child.on("error", (error) => {
     if (state.child !== runtime) return;
     runtime.exit = { error, code: error?.code ?? null, signal: null };
@@ -227,7 +258,7 @@ function spawnChild(bin) {
   });
   child.on("close", (code, signal) => {
     if (state.child !== runtime) return;
-    runtime.exit = { code, signal };
+    runtime.exit = { code, signal, stderr: stderrTail(runtime.stderr) };
     state.child = null;
     logTorDiagnostic("TOR_EXIT", `tor exited (code=${code ?? "?"} signal=${signal ?? "-"})`, {
       code,

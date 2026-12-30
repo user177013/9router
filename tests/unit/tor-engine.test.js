@@ -131,6 +131,23 @@ describe("Tor engine policy", () => {
   });
 });
 
+describe("Tor torrc generation", () => {
+  it("leaves the Log destination unquoted so tor can open the file", async () => {
+    const { buildTorrcLines } = await import("../../src/lib/tor/index.js");
+    const lines = buildTorrcLines({
+      dataDirPath: "C:/data/tor/data",
+      cookieFilePath: "C:/data/tor/control_auth_cookie",
+      logFilePath: "C:/data/tor/tor.log",
+      proxyPort: 42911,
+      controlPort: 42912,
+      binaryPath: path.join(tempDir, "bundle", "tor", "tor.exe"),
+    });
+    const logLine = lines.find((line) => line.startsWith("Log notice file "));
+    expect(logLine).toBe("Log notice file C:/data/tor/tor.log");
+    expect(lines.find((line) => line.startsWith("DataDirectory "))).toContain('"C:/data/tor/data"');
+  });
+});
+
 describe("Tor control socket session", () => {
   it("authenticates with the cookie and sends SIGNAL NEWNYM", async () => {
     const cookie = Buffer.from("secret-cookie");

@@ -152,6 +152,47 @@ describe("Tor diagnosis", () => {
     expect(diagnosis.remedy).toMatch(/antivirus/i);
   });
 
+  it("reports a spawn-level ENOENT as missing binaries", () => {
+    const diagnosis = diagnoseTorReadiness({
+      proxyPort: 42911,
+      controlPort: 42912,
+      outcome: { ready: false, exited: true },
+      exit: { error: Object.assign(new Error("spawn tor ENOENT"), { code: "ENOENT" }), code: "ENOENT", signal: null },
+    });
+    expect(diagnosis.cause).toBe(CAUSES.BINARY_MISSING);
+  });
+
+  it("does not call a present tor binary missing when its config is rejected", () => {
+    // Regression: a quoted Log path made tor exit with "Invalid argument" during
+    // config validation, and the old ENOENT text matcher reported that as
+    // "helper binaries are missing".
+    const diagnosis = diagnoseTorReadiness({
+      proxyPort: 42911,
+      controlPort: 42912,
+      outcome: { ready: false, exited: true },
+      exit: {
+        code: 1,
+        signal: null,
+        stderr: "[warn] Couldn't open file for 'Log notice file ...': Invalid argument\n[err] Reading config failed--see warnings above.",
+      },
+    });
+    expect(diagnosis.cause).toBe(CAUSES.CHILD_EXITED);
+    expect(diagnosis.detail).toContain("Invalid argument");
+  });
+
+  it("does not call a present tor binary missing when the control cookie is absent", () => {
+    const diagnosis = diagnoseTorReadiness({
+      proxyPort: 42911,
+      controlPort: 42912,
+      outcome: {
+        ready: false,
+        exited: false,
+        lastError: Object.assign(new Error("ENOENT: no such file or directory"), { code: "ENOENT" }),
+      },
+    });
+    expect(diagnosis.cause).toBe(CAUSES.CONTROL_FAILED);
+  });
+
   it("detects a busy port from tor's own bind error and enables relocation", () => {
     const diagnosis = diagnoseTorReadiness({
       proxyPort: 42911,

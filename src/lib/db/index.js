@@ -15,6 +15,7 @@ export {
   createProviderConnection, updateProviderConnection,
   deleteProviderConnection, deleteProviderConnectionsByProvider,
   reorderProviderConnections, cleanupProviderConnections,
+  unbindProxyPoolFromConnections,
 } from "./repos/connectionsRepo.js";
 
 // Provider nodes

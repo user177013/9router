@@ -11,6 +11,10 @@ function getStatusVariant(status) {
   return "default";
 }
 
+function getPoolBoundTotal(pool) {
+  return pool.boundCount ?? pool.boundConnectionCount ?? 0;
+}
+
 function formatDateTime(value) {
   if (!value) return "Never";
   const date = new Date(value);
@@ -90,6 +94,7 @@ export default function ProxyPoolsPage() {
   const [importing, setImporting] = useState(false);
   const [deploying, setDeploying] = useState(false);
   const [testingId, setTestingId] = useState(null);
+  const [unbindingId, setUnbindingId] = useState(null);
   const [selectedPoolIds, setSelectedIds] = useState([]);
   const [statusFilter, setStatusFilter] = useState("all");
   const [healthChecking, setHealthChecking] = useState(false);
@@ -376,10 +381,15 @@ export default function ProxyPoolsPage() {
   };
 
   const handleDelete = async (proxyPool) => {
-    const boundCount = proxyPool.boundConnectionCount || 0;
+    const boundParts = [];
+    if ((proxyPool.boundConnectionCount || 0) > 0) boundParts.push(`${proxyPool.boundConnectionCount} connection(s)`);
+    if ((proxyPool.boundStrategyCount || 0) > 0) boundParts.push(`${proxyPool.boundStrategyCount} provider keyless setting(s)`);
     const providerNames = (proxyPool.boundProviders || []).map((provider) => provider.name);
-    const boundWarning = boundCount > 0
-      ? ` This pool is bound to ${boundCount} connection(s)${providerNames.length ? ` (${providerNames.join(", ")})` : ""}. Deleting it will leave those connections without a proxy.`
+    const consequence = (proxyPool.boundConnectionCount || 0) > 0
+      ? "Deleting it will leave those connections without a proxy."
+      : "Deleting it will stop those keyless providers from routing through this pool.";
+    const boundWarning = boundParts.length > 0
+      ? ` This pool is bound to ${boundParts.join(" and ")}${providerNames.length ? ` (${providerNames.join(", ")})` : ""}. ${consequence}`
       : "";
 
     setConfirmState({
@@ -400,6 +410,46 @@ export default function ProxyPoolsPage() {
         } catch (error) {
           console.log("Error deleting proxy pool:", error);
           notify.error("Failed to delete proxy pool");
+        }
+      }
+    });
+  };
+
+  const handleUnbind = (proxyPool) => {
+    const connectionCount = proxyPool.boundConnectionCount || 0;
+    const strategyCount = proxyPool.boundStrategyCount || 0;
+    const providerNames = (proxyPool.boundProviders || []).map((provider) => provider.name);
+    const details = [];
+    if (connectionCount > 0) details.push(`${connectionCount} connection(s)`);
+    if (strategyCount > 0) details.push(`${strategyCount} provider-level keyless setting(s)`);
+    const scope = details.length ? ` (${details.join(" and ")})` : "";
+    const providerNote = providerNames.length ? ` across ${providerNames.join(", ")}` : "";
+    const outcome = connectionCount > 0
+      ? "Unbound connections will fall back to direct or legacy proxy settings."
+      : "Keyless providers will stop routing through this pool.";
+
+    setConfirmState({
+      title: "Unbind Proxy Pool",
+      confirmText: "Unbind",
+      message: `Unbind proxy pool "${proxyPool.name}" from everything it is bound to${scope}${providerNote}? ${outcome}`,
+      onConfirm: async () => {
+        setConfirmState(null);
+        setUnbindingId(proxyPool.id);
+        try {
+          const res = await fetch(`/api/proxy-pools/${proxyPool.id}/unbind`, { method: "POST" });
+          const data = await res.json().catch(() => ({}));
+          if (res.ok) {
+            await fetchProxyPools();
+            const total = data.unboundTotal || 0;
+            notify.success(total > 0 ? `Unbound ${total} binding(s)` : "No bindings to remove");
+            return;
+          }
+          notify.error(data.error || "Failed to unbind proxy pool");
+        } catch (error) {
+          console.log("Error unbinding proxy pool:", error);
+          notify.error("Failed to unbind proxy pool");
+        } finally {
+          setUnbindingId(null);
         }
       }
     });
@@ -498,10 +548,10 @@ export default function ProxyPoolsPage() {
     if (selectedIds.length === 0) return;
     const selectedPools = visiblePools.filter((pool) => selectedIds.includes(pool.id));
     const boundSummary = selectedPools
-      .filter((pool) => (pool.boundConnectionCount || 0) > 0)
+      .filter((pool) => getPoolBoundTotal(pool) > 0)
       .map((pool) => {
         const names = (pool.boundProviders || []).map((provider) => provider.name);
-        return `${pool.name} (${pool.boundConnectionCount} connection(s)${names.length ? `: ${names.join(", ")}` : ""})`;
+        return `${pool.name} (${getPoolBoundTotal(pool)} binding(s)${names.length ? `: ${names.join(", ")}` : ""})`;
       });
     const boundWarning = boundSummary.length > 0
       ? ` Bound pools affected: ${boundSummary.join("; ")}. Deleting them will leave those connections without a proxy.`
@@ -1089,6 +1139,11 @@ export default function ProxyPoolsPage() {
                             <span className="flex flex-col gap-0.5">
                               <span className="font-semibold">Bound providers</span>
                               <span>{pool.boundProviders.map((provider) => provider.name).join(", ")}</span>
+                              {pool.boundStrategyCount > 0 && (
+                                <span className="text-white/60">
+                                  Includes {pool.boundStrategyCount} provider keyless setting(s)
+                                </span>
+                              )}
                             </span>
                           )
                           : "No connections bound to this pool"
@@ -1096,7 +1151,7 @@ export default function ProxyPoolsPage() {
                       maxWidth="20rem"
                     >
                       <Badge variant="default" size="sm" className="cursor-help">
-                        {pool.boundConnectionCount || 0} bound
+                        {getPoolBoundTotal(pool)} bound
                       </Badge>
                     </Tooltip>
                   </div>
@@ -1220,6 +1275,27 @@ export default function ProxyPoolsPage() {
                     title="Edit"
                   >
                     <span className="material-symbols-outlined text-[18px]">edit</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUnbind(pool)}
+                    className={`p-2 rounded ${
+                      getPoolBoundTotal(pool) === 0
+                        ? "text-text-muted/30 cursor-not-allowed"
+                        : unbindingId === pool.id
+                          ? "text-text-muted"
+                          : "text-text-muted hover:bg-black/5 dark:hover:bg-white/5 hover:text-primary"
+                    }`}
+                    title={getPoolBoundTotal(pool) > 0 ? "Unbind from everything" : "Nothing bound to this pool"}
+                    aria-label={`Unbind ${pool.name} from everything`}
+                    disabled={unbindingId === pool.id || getPoolBoundTotal(pool) === 0}
+                  >
+                    <span
+                      className="material-symbols-outlined text-[18px]"
+                      style={unbindingId === pool.id ? { animation: "spin 1s linear infinite" } : undefined}
+                    >
+                      {unbindingId === pool.id ? "progress_activity" : "link_off"}
+                    </span>
                   </button>
                   <button
                     onClick={() => handleDelete(pool)}
@@ -1648,6 +1724,7 @@ export default function ProxyPoolsPage() {
         onConfirm={confirmState?.onConfirm}
         title={confirmState?.title || "Confirm"}
         message={confirmState?.message}
+        confirmText={confirmState?.confirmText || "Confirm"}
         variant="danger"
       />
     </div>

@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { createProxyPool, getProviderConnections, getProviderNodes, getProxyPools } from "@/models";
+import { getSettings } from "@/lib/localDb";
 import { AI_PROVIDERS, getProviderByAlias } from "@/shared/constants/providers";
 
 function toBoolean(value) {
@@ -33,23 +34,32 @@ function normalizeProxyPoolInput(body = {}) {
   return { name, proxyUrl, noProxy, isActive, strictProxy, type, autoHop, enrollOneToOne, maxHops };
 }
 
-// Groups bound connections by pool: total count plus the distinct provider ids
-// behind them. Provider-level grouping keeps the pool tooltip readable when
+// Groups bindings by pool: per-connection bindings (providerSpecificData.proxyPoolId)
+// plus provider-level pins from settings.providerStrategies used by keyless/no-auth
+// traffic. Distinct provider ids are deduped so the tooltip stays readable when
 // many accounts of the same provider share one pool.
-function buildUsageMap(connections = []) {
+function buildUsageMap(connections = [], providerStrategies = {}) {
   const usageMap = new Map();
+  const add = (poolId, providerId, bucket) => {
+    let entry = usageMap.get(poolId);
+    if (!entry) {
+      entry = { connectionCount: 0, strategyCount: 0, providers: new Set() };
+      usageMap.set(poolId, entry);
+    }
+    entry[bucket] += 1;
+    entry.providers.add(providerId || "unknown");
+  };
 
   for (const connection of connections) {
     const proxyPoolId = connection?.providerSpecificData?.proxyPoolId;
     if (!proxyPoolId) continue;
+    add(proxyPoolId, connection?.provider, "connectionCount");
+  }
 
-    let entry = usageMap.get(proxyPoolId);
-    if (!entry) {
-      entry = { count: 0, providers: new Set() };
-      usageMap.set(proxyPoolId, entry);
-    }
-    entry.count += 1;
-    entry.providers.add(connection?.provider || "unknown");
+  for (const [providerId, override] of Object.entries(providerStrategies || {})) {
+    const proxyPoolId = override?.proxyPoolId;
+    if (!proxyPoolId) continue;
+    add(proxyPoolId, providerId, "strategyCount");
   }
 
   return usageMap;
@@ -94,7 +104,8 @@ export async function GET(request) {
     }
 
     const connections = await getProviderConnections();
-    const usageMap = buildUsageMap(connections);
+    const settings = await getSettings();
+    const usageMap = buildUsageMap(connections, settings?.providerStrategies);
     const nodeNameMap = await buildProviderNameMap();
 
     const enrichedProxyPools = proxyPools.map((pool) => {
@@ -104,9 +115,13 @@ export async function GET(request) {
             .map((id) => ({ id, name: resolveProviderName(id, nodeNameMap) }))
             .sort((a, b) => a.name.localeCompare(b.name))
         : [];
+      const boundConnectionCount = usage?.connectionCount || 0;
+      const boundStrategyCount = usage?.strategyCount || 0;
       return {
         ...pool,
-        boundConnectionCount: usage?.count || 0,
+        boundConnectionCount,
+        boundStrategyCount,
+        boundCount: boundConnectionCount + boundStrategyCount,
         boundProviders,
       };
     });

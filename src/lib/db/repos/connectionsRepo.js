@@ -328,6 +328,33 @@ export async function createProviderConnection(data) {
   return result;
 }
 
+// Preconditions: poolId is a non-empty proxy pool id string.
+// Postconditions: every connection whose providerSpecificData.proxyPoolId equals
+//   poolId has that key removed and is persisted in one transaction; all other
+//   connection fields survive. Returns the number of connections updated.
+// Side effects: writes to providerConnections. Catalog resync is skipped because
+//   proxy bindings do not participate in catalogSourceChanged().
+export async function unbindProxyPoolFromConnections(poolId) {
+  if (!poolId) return 0;
+  const db = await getAdapter();
+  let changed = 0;
+  db.transaction(() => {
+    for (const row of db.all(`SELECT * FROM providerConnections`)) {
+      const conn = rowToConn(row);
+      if (conn.providerSpecificData?.proxyPoolId !== poolId) continue;
+      const nextProviderSpecificData = { ...conn.providerSpecificData };
+      delete nextProviderSpecificData.proxyPoolId;
+      upsert(db, {
+        ...conn,
+        providerSpecificData: nextProviderSpecificData,
+        updatedAt: new Date().toISOString(),
+      });
+      changed += 1;
+    }
+  });
+  return changed;
+}
+
 // Critical: OAuth refresh token race — atomic merge inside transaction
 export async function updateProviderConnection(id, data) {
   const db = await getAdapter();

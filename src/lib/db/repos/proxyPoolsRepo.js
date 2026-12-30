@@ -67,6 +67,9 @@ export async function createProxyPool(data) {
     type: data.type || "http",
     isActive: data.isActive !== undefined ? data.isActive : true,
     strictProxy: data.strictProxy === true,
+    // Opt-out flag: expensive/reserved pools can be excluded from the
+    // provider page's bulk "One-to-one (rotate)" enrollment.
+    enrollOneToOne: data.enrollOneToOne !== false,
     testStatus: data.testStatus || "unknown",
     lastTestedAt: data.lastTestedAt || null,
     lastError: data.lastError || null,

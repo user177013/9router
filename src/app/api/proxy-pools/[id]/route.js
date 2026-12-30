@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import {
   deleteProxyPool,
-  getProviderConnections,
   getProxyPoolById,
   updateProxyPool,
 } from "@/models";
@@ -37,6 +36,10 @@ function normalizeProxyPoolUpdate(body = {}) {
     updates.strictProxy = body?.strictProxy === true;
   }
 
+  if (Object.prototype.hasOwnProperty.call(body, "enrollOneToOne")) {
+    updates.enrollOneToOne = body?.enrollOneToOne !== false;
+  }
+
   if (Object.prototype.hasOwnProperty.call(body, "type")) {
     const validTypes = ["http", "vercel", "cloudflare", "deno", "netlify", "warp", "tor"];
     updates.type = validTypes.includes(body?.type) ? body.type : "http";
@@ -52,10 +55,6 @@ function normalizeProxyPoolUpdate(body = {}) {
   }
 
   return { updates };
-}
-
-function countBoundConnections(connections = [], proxyPoolId) {
-  return connections.filter((connection) => connection?.providerSpecificData?.proxyPoolId === proxyPoolId).length;
 }
 
 // GET /api/proxy-pools/[id] - Get proxy pool
@@ -110,19 +109,9 @@ export async function DELETE(request, { params }) {
       return NextResponse.json({ error: "Proxy pool not found" }, { status: 404 });
     }
 
-    const connections = await getProviderConnections();
-    const boundConnectionCount = countBoundConnections(connections, id);
-
-    if (boundConnectionCount > 0) {
-      return NextResponse.json(
-        {
-          error: "Proxy pool is currently in use",
-          boundConnectionCount,
-        },
-        { status: 409 }
-      );
-    }
-
+    // Deletion is allowed while connections still reference the pool: the UI
+    // asks for confirmation with the bound providers first, and proxy resolution
+    // degrades to the legacy/direct path when a bound pool is missing.
     await deleteProxyPool(id);
     return NextResponse.json({ success: true });
   } catch (error) {

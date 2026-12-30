@@ -1152,7 +1152,9 @@ export default function ProviderDetailPage() {
   };
 
   const handleApplyOneToOne = () => {
-    const activePools = proxyPools.filter((p) => p.isActive === true);
+    // Only pools enrolled in One-to-one (rotate) participate; reserved pools
+    // (enrollOneToOne === false) stay manual so free proxies can rotate in bulk.
+    const activePools = proxyPools.filter((p) => p.isActive === true && p.enrollOneToOne !== false);
     if (activePools.length === 0) {
       alert("No active proxy pools available.");
       return;
@@ -1229,7 +1231,7 @@ export default function ProviderDetailPage() {
     </div>
   );
 
-  const activePools = proxyPools.filter((p) => p.isActive === true);
+  const activePools = proxyPools.filter((p) => p.isActive === true && p.enrollOneToOne !== false);
 
   const bulkActionModal = (
     <Modal

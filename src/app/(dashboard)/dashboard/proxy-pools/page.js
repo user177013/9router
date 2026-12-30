@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useState, useRef } from "react";
-import { Badge, Button, Card, CardSkeleton, Input, Modal, Toggle, ConfirmModal } from "@/shared/components";
+import { Badge, Button, Card, CardSkeleton, Input, Modal, Toggle, ConfirmModal, Tooltip } from "@/shared/components";
 import { useNotificationStore } from "@/store/notificationStore";
 import { filterProxyPools, getVisibleProxyPoolSelection, updateProxyPoolSelection } from "@/shared/utils/proxyPoolSelection";
 
@@ -62,6 +62,7 @@ function normalizeFormData(data = {}) {
     noProxy: data.noProxy || "",
     isActive: data.isActive !== false,
     strictProxy: data.strictProxy === true,
+    enrollOneToOne: data.enrollOneToOne !== false,
     type: data.type || "http",
     autoHop: data.autoHop !== false,
     maxHops: Number(data.maxHops) > 0 ? Number(data.maxHops) : 3,
@@ -342,6 +343,7 @@ export default function ProxyPoolsPage() {
       noProxy: formData.noProxy.trim(),
       isActive: formData.isActive === true,
       strictProxy: formData.strictProxy === true,
+      enrollOneToOne: formData.enrollOneToOne !== false,
       type: formData.type || "http",
       autoHop: formData.autoHop !== false,
       maxHops: Number(formData.maxHops) > 0 ? Math.floor(Number(formData.maxHops)) : 3,
@@ -374,9 +376,15 @@ export default function ProxyPoolsPage() {
   };
 
   const handleDelete = async (proxyPool) => {
+    const boundCount = proxyPool.boundConnectionCount || 0;
+    const providerNames = (proxyPool.boundProviders || []).map((provider) => provider.name);
+    const boundWarning = boundCount > 0
+      ? ` This pool is bound to ${boundCount} connection(s)${providerNames.length ? ` (${providerNames.join(", ")})` : ""}. Deleting it will leave those connections without a proxy.`
+      : "";
+
     setConfirmState({
       title: "Delete Proxy Pool",
-      message: `Delete proxy pool "${proxyPool.name}"?`,
+      message: `Delete proxy pool "${proxyPool.name}"?${boundWarning}`,
       onConfirm: async () => {
         setConfirmState(null);
         try {
@@ -388,11 +396,7 @@ export default function ProxyPoolsPage() {
           }
 
           const data = await res.json();
-          if (res.status === 409) {
-            notify.warning(`Cannot delete: ${data.boundConnectionCount || 0} connection(s) are still using this pool.`);
-          } else {
-            notify.error(data.error || "Failed to delete proxy pool");
-          }
+          notify.error(data.error || "Failed to delete proxy pool");
         } catch (error) {
           console.log("Error deleting proxy pool:", error);
           notify.error("Failed to delete proxy pool");
@@ -492,27 +496,36 @@ export default function ProxyPoolsPage() {
 
   const bulkDelete = async () => {
     if (selectedIds.length === 0) return;
+    const selectedPools = visiblePools.filter((pool) => selectedIds.includes(pool.id));
+    const boundSummary = selectedPools
+      .filter((pool) => (pool.boundConnectionCount || 0) > 0)
+      .map((pool) => {
+        const names = (pool.boundProviders || []).map((provider) => provider.name);
+        return `${pool.name} (${pool.boundConnectionCount} connection(s)${names.length ? `: ${names.join(", ")}` : ""})`;
+      });
+    const boundWarning = boundSummary.length > 0
+      ? ` Bound pools affected: ${boundSummary.join("; ")}. Deleting them will leave those connections without a proxy.`
+      : "";
     setConfirmState({
       title: "Delete Proxy Pools",
-      message: `Delete ${selectedIds.length} proxy pool(s)?`,
+      message: `Delete ${selectedIds.length} proxy pool(s)?${boundWarning}`,
       onConfirm: async () => {
         // A pending test can change a pool's status while confirmation is open.
         const targets = getVisibleProxyPoolSelection(visiblePoolsRef.current, selectedIds);
         setConfirmState(null);
         setBulkBusy(true);
         try {
-          let ok = 0; let blocked = 0; let failed = 0;
+          let ok = 0; let failed = 0;
           for (const id of targets) {
             try {
               const res = await fetch(`/api/proxy-pools/${id}`, { method: "DELETE" });
               if (res.ok) ok += 1;
-              else if (res.status === 409) blocked += 1;
               else failed += 1;
             } catch { failed += 1; }
           }
           await fetchProxyPools();
           clearSelection();
-          notify.success(`Deleted ${ok}${blocked ? `, ${blocked} bound` : ""}${failed ? `, ${failed} failed` : ""}`);
+          notify.success(`Deleted ${ok}${failed ? `, ${failed} failed` : ""}`);
         } finally {
           setBulkBusy(false);
         }
@@ -1048,6 +1061,9 @@ export default function ProxyPoolsPage() {
                     <Badge variant={pool.isActive ? "success" : "default"} size="sm">
                       {pool.isActive ? "active" : "inactive"}
                     </Badge>
+                    {pool.enrollOneToOne === false && (
+                      <Badge variant="warning" size="sm">reserved</Badge>
+                    )}
                     {pool.type === "vercel" && (
                       <Badge variant="default" size="sm">vercel relay</Badge>
                     )}
@@ -1066,9 +1082,23 @@ export default function ProxyPoolsPage() {
                     {pool.type === "tor" && (
                       <Badge variant="info" size="sm">tor circuit</Badge>
                     )}
-                    <Badge variant="default" size="sm">
-                      {pool.boundConnectionCount || 0} bound
-                    </Badge>
+                    <Tooltip
+                      text={
+                        pool.boundProviders?.length
+                          ? (
+                            <span className="flex flex-col gap-0.5">
+                              <span className="font-semibold">Bound providers</span>
+                              <span>{pool.boundProviders.map((provider) => provider.name).join(", ")}</span>
+                            </span>
+                          )
+                          : "No connections bound to this pool"
+                      }
+                      maxWidth="20rem"
+                    >
+                      <Badge variant="default" size="sm" className="cursor-help">
+                        {pool.boundConnectionCount || 0} bound
+                      </Badge>
+                    </Tooltip>
                   </div>
                   <p className="text-xs text-text-muted truncate mt-1">{pool.proxyUrl}</p>
                   {pool.noProxy ? (
@@ -1514,6 +1544,20 @@ export default function ProxyPoolsPage() {
             <Toggle
               checked={formData.strictProxy === true}
               onChange={() => setFormData((prev) => ({ ...prev, strictProxy: !prev.strictProxy }))}
+              disabled={saving}
+            />
+          </div>
+
+          <div className="flex flex-col gap-3 rounded-lg border border-border/50 p-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <p className="font-medium text-sm">Enroll in One-to-one (rotate)</p>
+              <p className="text-xs text-text-muted">
+                Include this pool in bulk “One-to-one (rotate)” enrollment on provider pages. Turn off to reserve an expensive pool for manual per-connection binding.
+              </p>
+            </div>
+            <Toggle
+              checked={formData.enrollOneToOne !== false}
+              onChange={() => setFormData((prev) => ({ ...prev, enrollOneToOne: prev.enrollOneToOne === false }))}
               disabled={saving}
             />
           </div>

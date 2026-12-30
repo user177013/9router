@@ -61,13 +61,19 @@ function openAICompletionToResponses(responseBody, customToolNames = null, toolN
 
   const usage = responseBody.usage || {};
   const status = choice.finish_reason === "tool_calls" ? "completed" : (choice.finish_reason === "stop" ? "completed" : (choice.finish_reason || "completed"));
+  const blocked = choice.finish_reason === "content_filter";
+  const stopDetails = choice.stop_details && typeof choice.stop_details === "object"
+    ? choice.stop_details
+    : null;
 
   return {
     id: `resp_${responseBody.id || ""}`.replace(/^resp_chatcmpl-/, "resp_"),
     object: "response",
     created_at: responseBody.created || Math.floor(Date.now() / 1000),
     model: responseBody.model || fallbackModel || "unknown",
-    status,
+    status: blocked ? "incomplete" : status,
+    ...(blocked ? { incomplete_details: { reason: "content_filter" } } : {}),
+    ...(blocked && stopDetails ? { stop_details: stopDetails } : {}),
     background: false,
     error: null,
     output,

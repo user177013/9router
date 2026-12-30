@@ -160,11 +160,16 @@ export function claudeToOpenAIResponse(chunk, state) {
         // A refusal produces no content blocks at all. Surface Anthropic's own
         // explanation as the message text so the client shows *why* the turn is
         // empty instead of a blank reply.
-        const refusalNote = chunk.delta.stop_reason === "refusal" && chunk.delta.stop_details?.explanation;
+        const stopDetails = chunk.delta.stop_reason === "refusal" && chunk.delta.stop_details &&
+          typeof chunk.delta.stop_details === "object"
+          ? chunk.delta.stop_details
+          : null;
+        const refusalNote = stopDetails?.explanation;
         if (refusalNote) {
           results.push(createChunk(state, { content: refusalNote }));
         }
         const finalChunk = createChunk(state, {}, state.finishReason);
+        if (stopDetails) finalChunk.choices[0].stop_details = stopDetails;
 
         if (state.usage) {
           // Build OpenAI usage from the merged state (cache from message_start +

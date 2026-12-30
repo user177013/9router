@@ -353,7 +353,10 @@ export function isZeroContentResponse(data) {
     const hasReasoning = typeof msg?.reasoning_content === "string" ? msg.reasoning_content.trim().length > 0 : false;
 
     const finish = choice.finish_reason;
-    const isNormalFinish = finish === "stop" || finish === "length" || finish === "tool_calls" || finish === "function_call";
+    // A content_filter block is legitimately empty and would recur on every
+    // candidate, matching the no-retry rule the streaming path applies.
+    const isNormalFinish = finish === "stop" || finish === "length" || finish === "tool_calls" ||
+      finish === "function_call" || finish === "content_filter";
 
     if (!hasContent && !hasToolCalls && !hasReasoning && (!isNormalFinish || finish === "in_progress" || finish === "incomplete")) {
       return true;

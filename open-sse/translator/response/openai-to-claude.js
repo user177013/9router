@@ -250,9 +250,16 @@ export function openaiToClaudeResponse(chunk, state) {
 
     // Use tracked usage (will be estimated in stream.js if not valid)
     const finalUsage = state.usage || { input_tokens: 0, output_tokens: 0 };
+    const stopReason = convertFinishReason(choice.finish_reason);
+    const stopDetails = choice.stop_details && typeof choice.stop_details === "object"
+      ? choice.stop_details
+      : null;
     results.push({
       type: "message_delta",
-      delta: { stop_reason: convertFinishReason(choice.finish_reason) },
+      delta: {
+        stop_reason: stopReason,
+        ...(stopReason === "refusal" && stopDetails ? { stop_details: stopDetails } : {}),
+      },
       usage: finalUsage
     });
     results.push({ type: "message_stop" });

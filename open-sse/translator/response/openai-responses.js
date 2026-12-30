@@ -9,7 +9,7 @@ import { buildUsage } from "../concerns/usage.js";
 import { fallbackToolCallId } from "../concerns/toolCall.js";
 import { RESPONSES_NAMESPACES, RESPONSES_TOOL } from "../schema/blocks.js";
 import { reasoningDelta, extractReasoningText } from "../concerns/reasoning.js";
-import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, MODEL_FALLBACK } from "../schema/index.js";
+import { ROLE, OPENAI_BLOCK, RESPONSES_ITEM, OPENAI_FINISH, RESPONSES_INCOMPLETE_REASON, MODEL_FALLBACK } from "../schema/index.js";
 
 /**
  * Translate OpenAI chunk to Responses API events
@@ -169,8 +169,22 @@ export function openaiToOpenAIResponsesResponse(chunk, state) {
     // it, leaving nothing to iterate — so flushEvents() is never called and deferring
     // would swallow the terminal event entirely. Keep the old behaviour there.
     const flushReachesUs = state.targetFormat === FORMATS.OPENAI;
-    if (state.responsesUsage || !flushReachesUs) sendCompleted(state, emit);
-    else state.completionPending = true;
+    const stopDetails = choice.stop_details && typeof choice.stop_details === "object"
+      ? choice.stop_details
+      : null;
+    if (choice.finish_reason === OPENAI_FINISH.CONTENT_FILTER) {
+      // A blocked turn is a terminal incomplete response, not a successful one:
+      // Clients (and the combo empty-failover) distinguish it via
+      // incomplete_details.reason.
+      state.pendingIncomplete = true;
+      state.pendingStopDetails = stopDetails;
+      if (state.responsesUsage || !flushReachesUs) sendIncomplete(state, emit, stopDetails);
+      else state.completionPending = true;
+    } else if (state.responsesUsage || !flushReachesUs) {
+      sendCompleted(state, emit);
+    } else {
+      state.completionPending = true;
+    }
   }
 
   return events;
@@ -499,6 +513,27 @@ function sendCompleted(state, emit) {
   }
 }
 
+function sendIncomplete(state, emit, stopDetails) {
+  if (!state.completedSent) {
+    state.completedSent = true;
+    emit("response.incomplete", {
+      type: "response.incomplete",
+      response: {
+        id: state.responseId,
+        object: "response",
+        created_at: state.created,
+        status: "incomplete",
+        background: false,
+        error: null,
+        incomplete_details: { reason: RESPONSES_INCOMPLETE_REASON.CONTENT_FILTER },
+        ...(stopDetails ? { stop_details: stopDetails } : {}),
+        output: collectCompletedOutputItems(state),
+        ...(state.responsesUsage ? { usage: state.responsesUsage } : {})
+      }
+    });
+  }
+}
+
 function flushEvents(state) {
   if (state.completedSent) return [];
   
@@ -512,7 +547,8 @@ function flushEvents(state) {
   for (const i in state.msgItemAdded) closeMessage(state, emit, i);
   closeReasoning(state, emit);
   for (const i in state.funcCallIds) closeToolCall(state, emit, i);
-  sendCompleted(state, emit);
+  if (state.pendingIncomplete) sendIncomplete(state, emit, state.pendingStopDetails ?? null);
+  else sendCompleted(state, emit);
   
   return events;
 }
@@ -709,6 +745,28 @@ export function openaiResponsesToOpenAIResponse(chunk, state) {
       );
     }
     return null;
+  }
+
+  // A blocked turn upstream arrives as response.incomplete with
+  // incomplete_details.reason content_filter: hand the client finish_reason
+  // content_filter (no-retry for the combo empty-failover) plus the refusal details.
+  if (eventType === "response.incomplete") {
+    if (state.finishReasonSent) return null;
+    const reason = data.response?.incomplete_details?.reason;
+    const stopDetails = data.response?.stop_details && typeof data.response.stop_details === "object"
+      ? data.response.stop_details
+      : null;
+    state.finishReasonSent = true;
+    state.finishReason = reason === RESPONSES_INCOMPLETE_REASON.CONTENT_FILTER
+      ? OPENAI_FINISH.CONTENT_FILTER
+      : OPENAI_FINISH.LENGTH;
+    const chunk = buildChunk(
+      { id: state.chatId || `chatcmpl-${Date.now()}`, created: state.created || Math.floor(Date.now() / 1000), model: state.model || MODEL_FALLBACK },
+      {},
+      state.finishReason
+    );
+    if (stopDetails) chunk.choices[0].stop_details = stopDetails;
+    return chunk;
   }
 
   // Reasoning summary delta → emit as reasoning_content for client thinking display

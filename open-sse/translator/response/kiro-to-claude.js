@@ -37,6 +37,8 @@ function convertFinishReason(reason) {
       return "max_tokens";
     case "tool_calls":
       return "tool_use";
+    case "content_filter":
+      return "refusal";
     default:
       return "end_turn";
   }
@@ -216,9 +218,16 @@ export function kiroToClaudeResponse(chunk, state) {
 
     state.finishReason = choice.finish_reason;
     const finalUsage = state.usage || { input_tokens: 0, output_tokens: 0 };
+    const stopReason = convertFinishReason(choice.finish_reason);
+    const stopDetails = choice.stop_details && typeof choice.stop_details === "object"
+      ? choice.stop_details
+      : null;
     results.push({
       type: "message_delta",
-      delta: { stop_reason: convertFinishReason(choice.finish_reason) },
+      delta: {
+        stop_reason: stopReason,
+        ...(stopReason === "refusal" && stopDetails ? { stop_details: stopDetails } : {}),
+      },
       usage: finalUsage,
     });
     results.push({ type: "message_stop" });
@@ -261,13 +270,18 @@ export function kiroToClaudeNonStreaming(data) {
   }
 
   const usage = data?.usage || {};
+  const stopReason = convertFinishReason(choice?.finish_reason || "stop");
+  const stopDetails = choice?.stop_details && typeof choice.stop_details === "object"
+    ? choice.stop_details
+    : null;
   return {
     id: `msg_${Date.now()}`,
     type: "message",
     role: "assistant",
     content,
     model: data?.model || "kiro",
-    stop_reason: convertFinishReason(choice?.finish_reason || "stop"),
+    stop_reason: stopReason,
+    ...(stopReason === "refusal" && stopDetails ? { stop_details: stopDetails } : {}),
     usage: {
       input_tokens: usage.prompt_tokens || 0,
       output_tokens: usage.completion_tokens || 0,

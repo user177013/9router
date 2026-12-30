@@ -40,13 +40,18 @@ export function openAICompletionToClaudeMessage(responseBody) {
   if (content.length === 0) content.push({ type: CLAUDE_BLOCK.TEXT, text: "" });
 
   const usage = responseBody.usage || {};
+  const stopReason = fromOpenAIFinish(choice.finish_reason, FORMATS.CLAUDE);
+  const stopDetails = choice.stop_details && typeof choice.stop_details === "object"
+    ? choice.stop_details
+    : null;
   return {
     id: String(responseBody.id || `msg_${Date.now()}`).replace(/^chatcmpl-/, ""),
     type: RESPONSES_ITEM.MESSAGE,
     role: ROLE.ASSISTANT,
     model: responseBody.model || MODEL_FALLBACK,
     content,
-    stop_reason: fromOpenAIFinish(choice.finish_reason, FORMATS.CLAUDE),
+    stop_reason: stopReason,
+    ...(stopReason === "refusal" && stopDetails ? { stop_details: stopDetails } : {}),
     stop_sequence: null,
     usage: {
       input_tokens: usage.prompt_tokens || usage.input_tokens || 0,

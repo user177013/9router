@@ -207,6 +207,26 @@ function mergeStopReason(current, incoming) {
   return severity(incoming) > severity(current) ? incoming : current;
 }
 
+// Kiro sends the refusal classification in metadataEvent.stopDetails.refusal
+// ({ category, explanation }). Anthropic-style clients expect that shape as
+// stop_details, so normalise it once here and carry it to the terminal chunk.
+function refusalDetailsFromStopPayload(payload) {
+  if (!payload || typeof payload !== "object") return null;
+  const raw = payload.stopDetails ?? payload.stop_details ?? payload.refusal ?? null;
+  const refusal = raw && typeof raw === "object"
+    ? (raw.refusal ?? (raw.type === "refusal" || raw.category || raw.explanation ? raw : null))
+    : null;
+  if (!refusal) return null;
+  const category = typeof refusal.category === "string" ? refusal.category.trim().slice(0, 64) : "";
+  const explanation = typeof refusal.explanation === "string" ? refusal.explanation.trim().slice(0, 2000) : "";
+  if (!category && !explanation) return null;
+  return {
+    type: "refusal",
+    ...(category ? { category } : {}),
+    ...(explanation ? { explanation } : {})
+  };
+}
+
 function isEllipsisOnly(value) {
   return ["...", "…"].includes(String(value || "").trim());
 }
@@ -246,6 +266,27 @@ function inspectSSEChunk(chunk, state) {
       }
     } catch { /* a malformed SSE line is diagnosed by the transformer */ }
   }
+}
+
+// Pull the terminal refusal frame out of the buffered transform output. The
+// transformer emits a content_filter chunk (with stop_details) instead of an
+// error frame; everything before it is discarded so partial output stays private.
+function extractRefusalTerminalBytes(chunks, totalBytes) {
+  if (!totalBytes) return null;
+  const text = decoder.decode(concatChunks(chunks, totalBytes));
+  let frame = null;
+  for (const line of text.split("\n")) {
+    if (!line.startsWith("data: ")) continue;
+    const payload = line.slice(6).trim();
+    if (!payload || payload === "[DONE]") continue;
+    try {
+      const event = JSON.parse(payload);
+      if (event?.choices?.[0]?.finish_reason === "content_filter") {
+        frame = `data: ${JSON.stringify(event)}\n\n`;
+      }
+    } catch { /* ignore non-JSON lines */ }
+  }
+  return frame ? encoder.encode(`${frame}${SSE_DONE}`) : null;
 }
 
 /**
@@ -609,6 +650,7 @@ export class KiroExecutor extends BaseExecutor {
       "initial"
     );
     if (first.kind === "complete") return first.bytes;
+    if (first.kind === "refusal") return first.bytes;
     if (first.kind === "terminal_stop" || first.kind === "upstream_error") {
       return this.integrityFailureSSE(first);
     }
@@ -654,6 +696,7 @@ export class KiroExecutor extends BaseExecutor {
       "retry"
     );
     if (second.kind === "complete") return second.bytes;
+    if (second.kind === "refusal") return second.bytes;
     if (second.kind === "terminal_stop" || second.kind === "upstream_error") {
       return this.integrityFailureSSE(second);
     }
@@ -758,13 +801,20 @@ export class KiroExecutor extends BaseExecutor {
       stop_disposition: diagnostics?.stop_disposition || "terminal_incomplete",
       response_state: diagnostics?.response_state || "no_semantic_output",
       event_counts: diagnostics?.event_counts || {},
-      incomplete_frame_bytes: diagnostics?.incomplete_frame_bytes || 0
+      incomplete_frame_bytes: diagnostics?.incomplete_frame_bytes || 0,
+      ...(diagnostics?.stop_details ? { stop_details: diagnostics.stop_details } : {})
     };
     if (safeDiagnostics.stop_disposition === "retryable_protocol_failure") {
       const kind = safeDiagnostics.terminal_provenance === "invalid_tool_call"
         ? "invalid_tool"
         : "retryable_stop";
       return { kind, message: output.error?.message, diagnostics: safeDiagnostics };
+    }
+    if (safeDiagnostics.stop_disposition === "terminal_refusal") {
+      const refusalBytes = extractRefusalTerminalBytes(chunks, totalBytes);
+      if (refusalBytes) {
+        return { kind: "refusal", bytes: refusalBytes, message: output.error?.message, diagnostics: safeDiagnostics };
+      }
     }
     if (safeDiagnostics.stop_disposition === "terminal_incomplete" ||
         safeDiagnostics.stop_disposition === "terminal_refusal" ||
@@ -812,6 +862,7 @@ export class KiroExecutor extends BaseExecutor {
       sawToolUse: false,
       explicitStop: false,
       stopReason: null,
+      refusalDetails: null,
       terminalProvenance: null,
       transportState: "consuming_response",
       totalContentLength: 0,
@@ -839,14 +890,20 @@ export class KiroExecutor extends BaseExecutor {
             : "no_semantic_output",
       event_counts: { ...eventCounts },
       incomplete_frame_bytes: state.buffer.byteLength,
+      ...(state.refusalDetails ? { stop_details: state.refusalDetails } : {}),
       ...overrides
     });
-    const sseChunk = (delta, finishReason = null, usage) => encoder.encode(`data: ${JSON.stringify({
+    const sseChunk = (delta, finishReason = null, usage, stopDetails = null) => encoder.encode(`data: ${JSON.stringify({
       id: responseId,
       object: "chat.completion.chunk",
       created,
       model,
-      choices: [{ index: 0, delta, finish_reason: finishReason }],
+      choices: [{
+        index: 0,
+        delta,
+        finish_reason: finishReason,
+        ...(stopDetails ? { stop_details: stopDetails } : {})
+      }],
       ...(usage ? { usage } : {})
     })}\n\n`);
     const emitDelta = (controller, delta) => {
@@ -864,6 +921,23 @@ export class KiroExecutor extends BaseExecutor {
       });
       options.onTerminalState?.(detail);
       controller.enqueue(encodeSSEError(code, message, detail));
+    };
+    // A refusal is a client-visible terminal state, not an upstream fault: emit
+    // the standards-shaped finish signal (finish_reason content_filter + the
+    // upstream category/explanation) instead of an error frame the translators drop.
+    const emitRefusalTerminal = (controller) => {
+      state.finished = true;
+      const stopDetails = state.refusalDetails || null;
+      const usage = state.usage && (state.usage.total_tokens || state.usage.prompt_tokens || state.usage.completion_tokens)
+        ? state.usage
+        : null;
+      controller.enqueue(sseChunk({}, "content_filter", usage, stopDetails));
+      controller.enqueue(encoder.encode(SSE_DONE));
+      options.onTerminalState?.(diagnostics({
+        terminal_provenance: state.terminalProvenance || "metadata_stop_reason",
+        transport_state: state.transportState,
+        stop_disposition: "terminal_refusal"
+      }));
     };
     const assertToolBufferBound = () => {
       if (state.bufferedToolBytes <= (options.maxToolBytes || KIRO_REPAIR_BUFFER_MAX_BYTES / 2)) return;
@@ -1038,6 +1112,8 @@ export class KiroExecutor extends BaseExecutor {
         }
       } else if (eventType === "messageStopEvent") {
         state.explicitStop = true;
+        const details = refusalDetailsFromStopPayload(event.payload);
+        if (details) state.refusalDetails = details;
         const reason = normalizeStopReason(
           event.payload?.stopReason ?? event.payload?.stop_reason
         ) || (state.sawToolUse ? "tool_use" : "end_turn");
@@ -1046,6 +1122,8 @@ export class KiroExecutor extends BaseExecutor {
         state.stopReason = merged;
       } else if (eventType === "metadataEvent" || eventType === "MetadataEvent") {
         const metadata = event.payload?.metadataEvent || event.payload?.metadata || event.payload;
+        const details = refusalDetailsFromStopPayload(metadata);
+        if (details) state.refusalDetails = details;
         const reason = normalizeStopReason(metadata?.stopReason ?? metadata?.stop_reason);
         if (reason) {
           state.explicitStop = true;
@@ -1184,13 +1262,15 @@ export class KiroExecutor extends BaseExecutor {
         console.error(`[Kiro] truncated after ${state.chunkIndex} chunk(s) (stop_reason=${state.stopReason}); keeping output`);
       }
       if (!declaredTruncatedAfterOutput && ["retryable_protocol_failure", "terminal_incomplete", "terminal_refusal", "unknown_failure"].includes(declaredDisposition)) {
+        if (declaredDisposition === "terminal_refusal") {
+          emitRefusalTerminal(controller);
+          return;
+        }
         const code = declaredDisposition === "retryable_protocol_failure"
           ? "kiro_retryable_protocol_failure"
-          : declaredDisposition === "terminal_refusal"
-            ? "kiro_terminal_refusal"
-            : declaredDisposition === "terminal_incomplete"
-              ? "kiro_terminal_incomplete"
-              : "kiro_unknown_stop_reason";
+          : declaredDisposition === "terminal_incomplete"
+            ? "kiro_terminal_incomplete"
+            : "kiro_unknown_stop_reason";
         fail(
           controller,
           state.terminalProvenance || "metadata_stop_reason",
@@ -1249,13 +1329,15 @@ export class KiroExecutor extends BaseExecutor {
         console.error(`[Kiro] truncated after ${state.chunkIndex} chunk(s) (stop_reason=${state.stopReason}); closing as length`);
       }
       if (!truncatedAfterOutput && ["retryable_protocol_failure", "terminal_incomplete", "terminal_refusal", "unknown_failure"].includes(disposition)) {
+        if (disposition === "terminal_refusal") {
+          emitRefusalTerminal(controller);
+          return;
+        }
         const code = disposition === "retryable_protocol_failure"
           ? "kiro_retryable_protocol_failure"
-          : disposition === "terminal_refusal"
-            ? "kiro_terminal_refusal"
-            : disposition === "terminal_incomplete"
-              ? "kiro_terminal_incomplete"
-              : "kiro_unknown_stop_reason";
+          : disposition === "terminal_incomplete"
+            ? "kiro_terminal_incomplete"
+            : "kiro_unknown_stop_reason";
         fail(
           controller,
           state.terminalProvenance || "metadata_stop_reason",

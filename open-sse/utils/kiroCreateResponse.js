@@ -204,13 +204,18 @@ export function transformCreateResponseStreamToSSE(responseStream, model) {
   const id = `chatcmpl-cr-${Date.now()}`;
   const created = Math.floor(Date.now() / 1000);
 
-  const sseChunk = (delta, finish = null, usage = null) => {
+  const sseChunk = (delta, finish = null, usage = null, stopDetails = null) => {
     const chunkObj = {
       id,
       object: "chat.completion.chunk",
       created,
       model,
-      choices: [{ index: 0, delta, finish_reason: finish ?? null }],
+      choices: [{
+        index: 0,
+        delta,
+        finish_reason: finish ?? null,
+        ...(stopDetails ? { stop_details: stopDetails } : {})
+      }],
       ...(usage ? { usage } : {})
     };
     return encoder.encode(`data: ${JSON.stringify(chunkObj)}\n\n`);
@@ -322,6 +327,12 @@ export function transformCreateResponseStreamToSSE(responseStream, model) {
           const finishReason =
             (incomplete && stopReasonMap[res.incomplete_details?.reason]) ||
             (hasToolCalls ? "tool_calls" : "stop");
+          // A blocked turn carries its classification in response.stop_details;
+          // forward it so OpenAI/Claude clients can tell CYBER from BIO.
+          const stopDetails = finishReason === "content_filter" &&
+            res.stop_details && typeof res.stop_details === "object"
+            ? res.stop_details
+            : null;
 
           let usage;
           if (res.usage) {
@@ -334,7 +345,7 @@ export function transformCreateResponseStreamToSSE(responseStream, model) {
             };
           }
 
-          controller.enqueue(sseChunk({}, finishReason, usage));
+          controller.enqueue(sseChunk({}, finishReason, usage, stopDetails));
         }
 
         // 8. Stream errors

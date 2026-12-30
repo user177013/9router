@@ -73,12 +73,18 @@ function chatCompletionToResponses(responseBody, customToolNames = null, toolNam
   output.push(...responsesToolCalls(message.tool_calls, customToolNames, toolNameMap));
 
   const usage = responseBody.usage || {};
+  const blocked = choice.finish_reason === "content_filter";
+  const stopDetails = choice.stop_details && typeof choice.stop_details === "object"
+    ? choice.stop_details
+    : null;
   return {
     id: `resp_${responseBody.id || ""}`.replace(/^resp_chatcmpl-/, "resp_"),
     object: "response",
     created_at: responseBody.created || Math.floor(Date.now() / 1000),
     model: responseBody.model || fallbackModel || "unknown",
-    status: "completed",
+    status: blocked ? "incomplete" : "completed",
+    ...(blocked ? { incomplete_details: { reason: "content_filter" } } : {}),
+    ...(blocked && stopDetails ? { stop_details: stopDetails } : {}),
     background: false,
     error: null,
     output,
@@ -118,6 +124,7 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
   const reasoningParts = [];
   const toolCallMap = new Map(); // index -> { id, type, function: { name, arguments } }
   let finishReason = "stop";
+  let stopDetails = null;
   let usage = null;
 
   for (const chunk of chunks) {
@@ -130,6 +137,7 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
     const reasoningText = extractReasoningText(delta);
     if (reasoningText.length > 0) reasoningParts.push(reasoningText);
     if (choice?.finish_reason) finishReason = choice.finish_reason;
+    if (choice?.stop_details && typeof choice.stop_details === "object") stopDetails = choice.stop_details;
     if (chunk?.usage && typeof chunk.usage === "object") usage = chunk.usage;
 
     // Accumulate tool_calls from streaming deltas
@@ -158,7 +166,12 @@ export function parseSSEToOpenAIResponse(rawSSE, fallbackModel) {
     object: "chat.completion",
     created: first.created || Math.floor(Date.now() / 1000),
     model: first.model || fallbackModel || "unknown",
-    choices: [{ index: 0, message, finish_reason: finishReason }]
+    choices: [{
+      index: 0,
+      message,
+      finish_reason: finishReason,
+      ...(stopDetails ? { stop_details: stopDetails } : {})
+    }]
   };
   if (usage) result.usage = usage;
   return result;

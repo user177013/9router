@@ -400,7 +400,7 @@ describe("Kiro terminal integrity recovery", () => {
   it.each([
     ["cancelled", "kiro_terminal_incomplete"],
     ["pause_turn", "kiro_terminal_incomplete"],
-    ["content_filtered", "kiro_terminal_refusal"],
+    ["content_filtered", '"finish_reason":"content_filter"'],
     ["novel_reason", "kiro_unknown_stop_reason"]
   ])("fails closed for stop reason %s", async (stopReason, code) => {
     fetchMock.mockResolvedValueOnce(response([
@@ -434,7 +434,7 @@ describe("Kiro terminal integrity recovery", () => {
     const body = await (await execute()).response.text();
 
     expect(fetchMock).toHaveBeenCalledTimes(1);
-    expect(body).toContain("kiro_terminal_refusal");
+    expect(body).toContain('"finish_reason":"content_filter"');
     expect(body).not.toContain("private filtered output");
   });
 
@@ -464,7 +464,7 @@ describe("Kiro terminal integrity recovery", () => {
     const body = await (await execute()).response.text();
 
     expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(body).toContain("kiro_terminal_refusal");
+    expect(body).toContain('"finish_reason":"content_filter"');
     expect(body).not.toContain("kiro_missing_terminal_retry_failed");
     expect(body).not.toContain("private filtered retry");
   });
@@ -472,7 +472,7 @@ describe("Kiro terminal integrity recovery", () => {
   it.each([
     ["max_tokens", "kiro_terminal_incomplete"],
     ["cancelled", "kiro_terminal_incomplete"],
-    ["content_filtered", "kiro_terminal_refusal"],
+    ["content_filtered", '"finish_reason":"content_filter"'],
     ["novel_reason", "kiro_unknown_stop_reason"]
   ])("does not let a valid tool override failure stop reason %s", async (stopReason, code) => {
     fetchMock.mockResolvedValueOnce(response([
@@ -503,7 +503,7 @@ describe("Kiro terminal integrity recovery", () => {
 
       expect(fetchMock).toHaveBeenCalledTimes(1);
       expect(body).toContain(stopReason === "content_filtered"
-        ? "kiro_terminal_refusal"
+        ? '"finish_reason":"content_filter"'
         : "kiro_terminal_incomplete");
       expect(body).not.toContain("kiro_tool_call_repair_retry_failed");
       expect(body).not.toContain('"name":"read_file"');
@@ -515,7 +515,7 @@ describe("Kiro terminal integrity recovery", () => {
       toolUseId: 123,
       name: "read_file",
       input: { path: "bad.txt" }
-    })], "kiro_terminal_refusal"],
+    })], '"finish_reason":"content_filter"'],
     ["cancelled", [frame("toolUseEvent", {
       toolUseId: "missing-name",
       input: { path: "bad.txt" }

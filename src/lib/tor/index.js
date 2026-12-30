@@ -13,14 +13,24 @@ import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "../dataDir.js";
-import { torControlSession, parseBootstrapProgress } from "./control.js";
+import {
+  diagnoseBinaryMissing,
+  diagnosePermission,
+  diagnosePortInUse,
+  diagnoseTorReadiness,
+  diagnosisError,
+  findFreePorts,
+  summarizeDiagnosis,
+  waitForPortFree,
+} from "../network/tunnelDiagnosis.js";
+import { torControlSession, parseBootstrapPhase } from "./control.js";
 import { createTorDiagnosticRecord, isTorTransportError } from "./diagnostics.js";
 import { torBundleBinaryPath, torPlatformTarget } from "./install.js";
 
 export { isTorTransportError };
 
-const PROXY_PORT = Number(process.env.TOR_PROXY_PORT) > 0 ? Number(process.env.TOR_PROXY_PORT) : 42911;
-const CONTROL_PORT = Number(process.env.TOR_CONTROL_PORT) > 0 ? Number(process.env.TOR_CONTROL_PORT) : 42912;
+const DEFAULT_PROXY_PORT = Number(process.env.TOR_PROXY_PORT) > 0 ? Number(process.env.TOR_PROXY_PORT) : 42911;
+const DEFAULT_CONTROL_PORT = Number(process.env.TOR_CONTROL_PORT) > 0 ? Number(process.env.TOR_CONTROL_PORT) : 42912;
 const EGRESS_URL = "https://check.torproject.org/api/ip";
 const READY_TIMEOUT_MS = Number(process.env.TOR_READY_TIMEOUT_MS) > 0
   ? Number(process.env.TOR_READY_TIMEOUT_MS)
@@ -31,6 +41,7 @@ const HEAL_COOLDOWN_MS = 30 * 1000;
 const RESTART_DELAY_MS = 3000;
 const MAX_STDERR_CHARS = 4096;
 const PROBE_TIMEOUT_MS = 10 * 1000;
+const LOG_TAIL_BYTES = 8192;
 
 const dir = path.join(getDataDir(), "tor");
 const dataDir = path.join(dir, "data");
@@ -45,6 +56,7 @@ const state = {
   lastHopAt: 0,
   lastIp: null,
   lastError: null,
+  lastDiagnosis: null,   // diagnosis record for the most recent startup failure
   starting: null,
   healing: null,
   lastHealAt: 0,
@@ -52,6 +64,9 @@ const state = {
   lastReconnectAt: 0,
   binaryPath: null,
   stderr: "",
+  // Tunnel ports; a detected port conflict moves the pair and rewrites torrc.
+  proxyPort: DEFAULT_PROXY_PORT,
+  controlPort: DEFAULT_CONTROL_PORT,
   // Egress identity serving new traffic: a monotonic id bumped when the exit
   // IP changes or a NEWNYM rotation lands, so request details can tell "same
   // egress" from "rotated circuit". In-memory like the rest of state.
@@ -81,7 +96,7 @@ function stderrTail(value) {
     .slice(-MAX_STDERR_CHARS);
 }
 
-export function torProxyUrl(port = PROXY_PORT) {
+export function torProxyUrl(port = state.proxyPort) {
   return `http://127.0.0.1:${port}`;
 }
 
@@ -134,10 +149,12 @@ async function ensureRuntime() {
   }
   bin = findTorBinary();
   if (!bin) {
-    throw new Error(
-      `tor binary not found — auto-install failed or unsupported platform; ` +
-      `run \`9router tor setup\` in a terminal on this host (or set TOR_BIN_PATH)`
-    );
+    const diagnosis = diagnoseBinaryMissing("tor", {
+      binDir: path.join(dir, "bundle"),
+      setupCommand: "9router tor setup",
+      envVars: "TOR_BIN_PATH",
+    });
+    throw diagnosisError(diagnosis);
   }
   return bin;
 }
@@ -154,9 +171,9 @@ function writeTorrc(bin) {
   fs.mkdirSync(dataDir, { recursive: true });
   const lines = [
     `DataDirectory ${quoteTorrcPath(dataDir)}`,
-    `HTTPTunnelPort 127.0.0.1:${PROXY_PORT}`,
+    `HTTPTunnelPort 127.0.0.1:${state.proxyPort}`,
     "SocksPort 0",
-    `ControlPort 127.0.0.1:${CONTROL_PORT}`,
+    `ControlPort 127.0.0.1:${state.controlPort}`,
     "CookieAuthentication 1",
     `CookieAuthFile ${quoteTorrcPath(cookiePath)}`,
     `Log notice file ${quoteTorrcPath(logPath)}`,
@@ -193,7 +210,7 @@ function spawnChild(bin) {
     windowsHide: true,
     stdio: ["ignore", "ignore", "pipe"],
   });
-  const runtime = { child, startedAt: new Date().toISOString(), stderr: "" };
+  const runtime = { child, startedAt: new Date().toISOString(), stderr: "", exit: null };
   state.child = runtime;
   state.startedAt = runtime.startedAt;
   state.stderr = "";
@@ -204,11 +221,13 @@ function spawnChild(bin) {
   });
   child.on("error", (error) => {
     if (state.child !== runtime) return;
+    runtime.exit = { error, code: error?.code ?? null, signal: null };
     state.child = null;
     logTorDiagnostic("TOR_SPAWN", error, { stderr: stderrTail(runtime.stderr) });
   });
   child.on("close", (code, signal) => {
     if (state.child !== runtime) return;
+    runtime.exit = { code, signal };
     state.child = null;
     logTorDiagnostic("TOR_EXIT", `tor exited (code=${code ?? "?"} signal=${signal ?? "-"})`, {
       code,
@@ -217,7 +236,7 @@ function spawnChild(bin) {
     });
     if (!state.starting && !state.healing && !state.reconnecting) scheduleRestart();
   });
-  return child;
+  return runtime;
 }
 
 function stopChild() {
@@ -233,10 +252,13 @@ function scheduleRestart() {
     restartTimer = null;
     if (state.child || state.starting || state.healing || state.reconnecting) return;
     try {
-      await start();
+      await startWithRecovery();
     } catch (e) {
       state.lastError = String(e.message || e);
-      logTorDiagnostic("RESTART", `auto-restart failed: ${state.lastError}`, { code: e.code });
+      logTorDiagnostic("RESTART", `auto-restart failed: ${state.lastError}`, {
+        code: e.code,
+        diagnosis: e.diagnosis || state.lastDiagnosis,
+      });
     }
   }, RESTART_DELAY_MS);
   if (restartTimer.unref) restartTimer.unref();
@@ -272,14 +294,61 @@ async function killStaleTor() {
   } catch { }
 }
 
-async function readBootstrapProgress() {
+async function readBootstrapPhase() {
   const [reply] = await torControlSession({
-    port: CONTROL_PORT,
+    port: state.controlPort,
     cookiePath,
     commands: ["GETINFO status/bootstrap-phase"],
     timeoutMs: 3000,
   });
-  return parseBootstrapProgress(reply);
+  return parseBootstrapPhase(reply);
+}
+
+// Tor appends to tor.log across runs, so the current run's diagnostics need the
+// slice written since this start (never anything before `offset`, so a prior
+// run's error cannot masquerade as this run's cause). Best-effort: "" on
+// missing/unreadable log.
+function readTorLogTail(offset = 0) {
+  try {
+    const stat = fs.statSync(logPath);
+    const start = Math.max(0, offset, stat.size - LOG_TAIL_BYTES);
+    const fd = fs.openSync(logPath, "r");
+    try {
+      const buf = Buffer.alloc(stat.size - start);
+      fs.readSync(fd, buf, 0, buf.length, start);
+      return buf.toString("utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return "";
+  }
+}
+
+function safeLogSize() {
+  try {
+    return fs.statSync(logPath).size;
+  } catch {
+    return 0;
+  }
+}
+
+function throwDiagnosis(diagnosis) {
+  state.lastDiagnosis = diagnosis;
+  throw diagnosisError(diagnosis);
+}
+
+// Move the proxy/control pair off a busy port. Only called when no child is
+// serving traffic on the current pair. Returns false when no free consecutive
+// pair exists.
+async function relocateToFreePorts() {
+  const pair = await findFreePorts(DEFAULT_PROXY_PORT, { count: 2 });
+  if (!pair) return false;
+  const previous = [state.proxyPort, state.controlPort];
+  state.proxyPort = pair[0];
+  state.controlPort = pair[1];
+  log("RECOVER", `relocated Tor ports ${previous.join("/")} → ${pair.join("/")}`);
+  return true;
 }
 
 // Best-effort egress check through the HTTP tunnel. Returns null on any
@@ -305,17 +374,24 @@ async function probeEgress(timeoutMs = PROBE_TIMEOUT_MS) {
   }
 }
 
-async function waitReady(deadlineMs = READY_TIMEOUT_MS) {
+// Postconditions: resolves { ready, exited, lastError, phase } and never
+// rejects. `runtime` is the exact child record spawned for this boot, so a
+// foreign Tor on the same control port can never fake readiness.
+async function waitReady(deadlineMs = READY_TIMEOUT_MS, runtime = null) {
   const deadline = Date.now() + deadlineMs;
   let lastError = null;
+  let phase = null;
   while (Date.now() < deadline) {
     // Child exiting mid-wait must fail fast rather than ride a foreign tor.
-    if (!state.child) return null;
+    if (runtime ? state.child !== runtime : !state.child) {
+      return { ready: false, exited: true, lastError, phase };
+    }
     try {
-      const progress = await readBootstrapProgress();
-      if (progress === 100) {
+      const current = await readBootstrapPhase();
+      if (current) phase = current;
+      if (current?.progress === 100) {
         const egress = await probeEgress(PROBE_TIMEOUT_MS).catch(() => null);
-        return { ip: egress?.ip || null, isTor: egress?.isTor === true };
+        return { ready: true, egress, lastError: null, phase: current };
       }
       lastError = null;
     } catch (error) {
@@ -323,37 +399,79 @@ async function waitReady(deadlineMs = READY_TIMEOUT_MS) {
     }
     await new Promise((resolve) => setTimeout(resolve, 1000));
   }
-  if (lastError) throw lastError;
-  return null;
+  return { ready: false, exited: false, lastError, phase };
 }
 
 async function start() {
   const bin = await ensureRuntime();
   state.binaryPath = bin;
+  state.lastDiagnosis = null;
   writeTorrc(bin);
   await killStaleTor();
-  spawnChild(bin);
-  let ready;
-  try {
-    ready = await waitReady();
-  } catch (error) {
-    stopChild();
-    logTorDiagnostic("READINESS", error, { port: CONTROL_PORT, code: error.code });
-    throw new Error(`Tor readiness probe failed: ${error.message || error}`);
-  }
-  if (!ready) {
-    stopChild();
-    const error = new Error(
-      `tor tunnel not ready within ${Math.round(READY_TIMEOUT_MS / 1000)}s (port ${PROXY_PORT} in use? network blocked?)`
-    );
-    logTorDiagnostic("READINESS", error, { port: CONTROL_PORT });
+  // A busy port is checked before spawning because tor may exit or log asynchronously;
+  // probing both ports (tunnel + control) names the conflict deterministically.
+  const proxyState = await waitForPortFree(state.proxyPort, { timeoutMs: 2500 });
+  const controlState = proxyState === "free"
+    ? await waitForPortFree(state.controlPort, { timeoutMs: 2500 })
+    : proxyState;
+  if (proxyState !== "free" || controlState !== "free") {
+    const stateValue = proxyState !== "free" ? proxyState : controlState;
+    const diagnosis = stateValue === "permission"
+      ? diagnosePermission("tor", proxyState !== "free" ? state.proxyPort : state.controlPort)
+      : diagnosePortInUse("tor", [state.proxyPort, state.controlPort], {
+        envVar: "TOR_PROXY_PORT",
+        controlEnvVar: "TOR_CONTROL_PORT",
+      });
+    const error = diagnosisError(diagnosis);
+    logTorDiagnostic("READINESS", error, { port: state.controlPort, diagnosis });
+    state.lastDiagnosis = diagnosis;
     throw error;
   }
-  state.lastIp = ready.ip;
+  const logOffset = safeLogSize();
+  const runtime = spawnChild(bin);
+  const outcome = await waitReady(READY_TIMEOUT_MS, runtime);
+  if (!outcome.ready) {
+    const exit = runtime.exit;
+    stopChild();
+    const diagnosis = diagnoseTorReadiness({
+      proxyPort: state.proxyPort,
+      controlPort: state.controlPort,
+      timeoutSeconds: Math.round(READY_TIMEOUT_MS / 1000),
+      outcome,
+      exit,
+      logTail: readTorLogTail(logOffset),
+    });
+    const error = diagnosisError(diagnosis);
+    logTorDiagnostic("READINESS", error, {
+      port: state.controlPort,
+      code: exit?.code ?? error.code,
+      diagnosis,
+    });
+    state.lastDiagnosis = diagnosis;
+    throw error;
+  }
+  const egress = outcome.egress || null;
+  state.lastIp = egress?.ip || null;
   state.lastError = null;
-  noteActiveEgress(ready.ip);
-  log("START", `tunnel up via ${torProxyUrl()} | egress ${ready.ip || "unknown"}`);
-  return ready;
+  noteActiveEgress(state.lastIp);
+  log("START", `tunnel up via ${torProxyUrl()} | egress ${state.lastIp || "unknown"}`);
+  return { ip: state.lastIp, isTor: egress?.isTor === true };
+}
+
+// Boot once, relocating the port pair and retrying when the failure is a port
+// conflict. Returns true on a ready daemon; throws the diagnosis otherwise.
+async function startWithRecovery() {
+  try {
+    await start();
+    return true;
+  } catch (e) {
+    const diagnosis = e?.diagnosis || state.lastDiagnosis;
+    if (diagnosis?.action !== "relocate_port") throw e;
+    log("RECOVER", "port conflict — relocating Tor ports and retrying");
+    if (!(await relocateToFreePorts())) throwDiagnosis(diagnosis);
+    await start();
+    return true;
+  }
 }
 
 // Record the egress serving new traffic. A plain start/heal only bumps
@@ -374,11 +492,14 @@ export async function ensureStarted() {
   if (state.healing && (await state.healing) && state.child) return true;
   if (state.child) return true;
   if (state.starting) return await state.starting;
-  state.starting = start()
+  state.starting = startWithRecovery()
     .then(() => true)
     .catch((e) => {
       state.lastError = String(e.message || e);
-      logTorDiagnostic("START", `failed: ${state.lastError}`, { code: e.code });
+      logTorDiagnostic("START", `failed: ${state.lastError}`, {
+        code: e.code,
+        diagnosis: e.diagnosis || state.lastDiagnosis,
+      });
       return false;
     })
     .finally(() => { state.starting = null; });
@@ -396,7 +517,7 @@ export async function ensureStarted() {
  *   clears stale sockets/Tor state held by the old process.
  */
 export function healTorAfterTransportFailure(port) {
-  if (port == null || port !== PROXY_PORT) return Promise.resolve(false);
+  if (port == null || port !== state.proxyPort) return Promise.resolve(false);
   if (state.healing) return state.healing;
   if (state.starting || state.reconnecting || !state.child) return Promise.resolve(false);
   if (Date.now() - state.lastHealAt < HEAL_COOLDOWN_MS) return Promise.resolve(false);
@@ -431,23 +552,39 @@ export function healTorAfterTransportFailure(port) {
 export async function reconnect() {
   if (state.reconnecting) return await state.reconnecting;
   state.lastReconnectAt = Date.now();
+  state.lastDiagnosis = null;
   state.reconnecting = (async () => {
     try {
       const bin = await ensureRuntime();
       state.binaryPath = bin;
       stopChild();
-      await start();
+      await startWithRecovery();
       log("RECONNECT", `reconnected | egress ${state.lastIp || "unknown"}`);
-      return { ok: true, ip: state.lastIp };
+      return { ok: true, ip: state.lastIp, port: state.proxyPort };
     } catch (e) {
       state.lastError = String(e.message || e);
-      logTorDiagnostic("RECONNECT", state.lastError, { code: e.code });
-      return { ok: false, error: state.lastError };
+      const diagnosis = e?.diagnosis || state.lastDiagnosis || null;
+      logTorDiagnostic("RECONNECT", state.lastError, { code: e.code, diagnosis });
+      return {
+        ok: false,
+        error: state.lastError,
+        diagnosis: summarizeDiagnosis(diagnosis),
+      };
     } finally {
       state.reconnecting = null;
     }
   })();
   return await state.reconnecting;
+}
+
+/**
+ * On-demand fix for the dashboard: clear the last diagnosis, reconnect the
+ * daemon (relocating ports on conflict), and report the outcome.
+ *
+ * Postconditions: resolves reconnect()'s shape; never rejects.
+ */
+export async function recover() {
+  return await reconnect();
 }
 
 /**
@@ -468,17 +605,23 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
   }
   state.lastHopAt = Date.now();
   if (!(await ensureStarted())) {
-    return { ok: false, error: state.lastError || "Tor tunnel not running" };
+    return {
+      ok: false,
+      error: state.lastError || "Tor tunnel not running",
+      diagnosis: summarizeDiagnosis(state.lastDiagnosis),
+    };
   }
   try {
-    await torControlSession({ port: CONTROL_PORT, cookiePath, commands: ["SIGNAL NEWNYM"] });
+    await torControlSession({ port: state.controlPort, cookiePath, commands: ["SIGNAL NEWNYM"] });
   } catch (e) {
     // Best-effort fallback: if the control signal fails (e.g. a wedged
     // daemon), restart the process instead of giving up on the 429 retry.
     state.lastError = String(e.message || e);
-    logTorDiagnostic("HOP", state.lastError, { port: CONTROL_PORT });
+    logTorDiagnostic("HOP", state.lastError, { port: state.controlPort });
     const restarted = await reconnect();
-    if (!restarted.ok) return { ok: false, error: restarted.error || state.lastError };
+    if (!restarted.ok) {
+      return { ok: false, error: restarted.error || state.lastError, diagnosis: restarted.diagnosis || null };
+    }
     state.hops += 1;
     state.lastError = null;
     noteActiveEgress(state.lastIp, { rotated: true });
@@ -498,11 +641,11 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
 // Active-slot URL/port: what new traffic should follow. The stored pool URL is
 // only a "this is the Tor pool" marker; consumers read this instead.
 export function getActiveTorPort() {
-  return PROXY_PORT;
+  return state.proxyPort;
 }
 
 export function getActiveTorUrl() {
-  return torProxyUrl(PROXY_PORT);
+  return torProxyUrl(state.proxyPort);
 }
 
 /**
@@ -515,7 +658,7 @@ export function getActiveTorUrl() {
 export function getActiveEgress() {
   return {
     type: "tor",
-    port: PROXY_PORT,
+    port: state.proxyPort,
     identitySeq: state.identitySeq,
     ip: state.activeIp,
     since: state.activeSince,
@@ -530,7 +673,7 @@ export async function activeTorPortFor(credentials) {
   const { getProxyPoolById } = await import("@/models");
   const pool = await getProxyPoolById(poolId).catch(() => null);
   if (!pool || pool.type !== "tor" || pool.isActive === false) return null;
-  return PROXY_PORT;
+  return state.proxyPort;
 }
 
 export async function stop() {
@@ -547,11 +690,11 @@ export function getStatus() {
     running: !!state.child,
     pid: state.child?.child?.pid || null,
     startedAt: state.startedAt,
-    activePort: PROXY_PORT,
-    activeProxyUrl: torProxyUrl(PROXY_PORT),
+    activePort: state.proxyPort,
+    activeProxyUrl: torProxyUrl(state.proxyPort),
     // Backward-compatible field matching the WARP status payload shape.
-    proxyUrl: torProxyUrl(PROXY_PORT),
-    controlPort: CONTROL_PORT,
+    proxyUrl: torProxyUrl(state.proxyPort),
+    controlPort: state.controlPort,
     hops: state.hops,
     lastHopAt: state.lastHopAt ? new Date(state.lastHopAt).toISOString() : null,
     reconnecting: !!state.reconnecting,
@@ -560,6 +703,7 @@ export function getStatus() {
     lastHealAt: state.lastHealAt ? new Date(state.lastHealAt).toISOString() : null,
     lastIp: state.lastIp,
     lastError: state.lastError,
+    diagnosis: summarizeDiagnosis(state.lastDiagnosis),
     binaryPath: state.binaryPath,
     dataDir: dir,
   };

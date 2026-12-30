@@ -18,6 +18,43 @@ function formatDateTime(value) {
   return date.toLocaleString();
 }
 
+// Root-cause note for a failed WARP/Tor tunnel: what went wrong, what to do,
+// and a one-click retry that runs the engine's own recovery path.
+function TunnelDiagnosisNote({ diagnosis, onRecover, recovering, label }) {
+  if (!diagnosis?.title) return null;
+  return (
+    <div className="mt-2 rounded-lg border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
+      <div className="flex items-start gap-2">
+        <span className="material-symbols-outlined text-[16px] text-amber-600 dark:text-amber-400">stethoscope</span>
+        <div className="min-w-0 flex-1">
+          <p className="font-semibold text-text-main">
+            {label}: {diagnosis.title}
+          </p>
+          {diagnosis.detail ? (
+            <p className="mt-0.5 text-text-muted">{diagnosis.detail}</p>
+          ) : null}
+          {diagnosis.remedy ? (
+            <p className="mt-1 text-text-main">
+              <span className="font-medium">How to fix: </span>
+              {diagnosis.remedy}
+            </p>
+          ) : null}
+        </div>
+        <Button
+          size="xs"
+          variant="secondary"
+          icon="build"
+          loading={recovering}
+          disabled={recovering}
+          onClick={onRecover}
+        >
+          {recovering ? "Recovering…" : "Fix & retry"}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 function normalizeFormData(data = {}) {
   return {
     name: data.name || "",
@@ -60,9 +97,12 @@ export default function ProxyPoolsPage() {
   const [confirmState, setConfirmState] = useState(null);
   const [warpStatus, setWarpStatus] = useState(null);
   const [hopping, setHopping] = useState(false);
+  const [warpRecovering, setWarpRecovering] = useState(false);
   const [torStatus, setTorStatus] = useState(null);
   const [torHopping, setTorHopping] = useState(false);
   const [torReconnecting, setTorReconnecting] = useState(false);
+  const [torRecovering, setTorRecovering] = useState(false);
+  const [testDiagnosis, setTestDiagnosis] = useState({});
   const relayMenuRef = useRef(null);
   const selectionAnchorRef = useRef(null);
   const notify = useNotificationStore();
@@ -159,7 +199,7 @@ export default function ProxyPoolsPage() {
       if (res.ok && data.ok) {
         notify.success(data.ip ? `New Tor circuit: ${data.ip}` : "New Tor circuit requested");
       } else {
-        notify.error(data.error || "Tor hop failed");
+        notify.error(data.diagnosis?.title || data.error || "Tor hop failed");
       }
       await fetchTorStatus();
     } catch (error) {
@@ -178,7 +218,7 @@ export default function ProxyPoolsPage() {
       if (res.ok && data.ok) {
         notify.success(data.ip ? `Tor reconnected: ${data.ip}` : "Tor reconnected");
       } else {
-        notify.error(data.error || "Tor reconnect failed");
+        notify.error(data.diagnosis?.title || data.error || "Tor reconnect failed");
       }
       await fetchTorStatus();
     } catch (error) {
@@ -197,7 +237,7 @@ export default function ProxyPoolsPage() {
       if (res.ok && data.ok) {
         notify.success(data.samePrefix ? "Hopped — Cloudflare returned the same block" : `New identity: ${data.ip}`);
       } else {
-        notify.error(data.error || "Hop failed");
+        notify.error(data.diagnosis?.title || data.error || "Hop failed");
       }
       await fetchWarpStatus();
     } catch (error) {
@@ -205,6 +245,44 @@ export default function ProxyPoolsPage() {
       notify.error("Hop failed");
     } finally {
       setHopping(false);
+    }
+  };
+
+  const handleWarpRecover = async () => {
+    setWarpRecovering(true);
+    try {
+      const res = await fetch("/api/warp/recover", { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        notify.success(data.ip ? `WARP recovered: ${data.ip}` : "WARP recovered");
+      } else {
+        notify.error(data.diagnosis?.title || data.error || "WARP recovery failed");
+      }
+      await fetchWarpStatus();
+    } catch (error) {
+      console.log("Error recovering WARP:", error);
+      notify.error("WARP recovery failed");
+    } finally {
+      setWarpRecovering(false);
+    }
+  };
+
+  const handleTorRecover = async () => {
+    setTorRecovering(true);
+    try {
+      const res = await fetch("/api/tor/recover", { method: "POST" });
+      const data = await res.json();
+      if (res.ok && data.ok) {
+        notify.success(data.ip ? `Tor recovered: ${data.ip}` : "Tor recovered");
+      } else {
+        notify.error(data.diagnosis?.title || data.error || "Tor recovery failed");
+      }
+      await fetchTorStatus();
+    } catch (error) {
+      console.log("Error recovering Tor:", error);
+      notify.error("Tor recovery failed");
+    } finally {
+      setTorRecovering(false);
     }
   };
 
@@ -335,11 +413,18 @@ export default function ProxyPoolsPage() {
       }
 
       await fetchProxyPools();
+      setTestDiagnosis((prev) => {
+        const next = { ...prev };
+        if (data.ok || !data.diagnosis) delete next[proxyPoolId];
+        else next[proxyPoolId] = data.diagnosis;
+        return next;
+      });
       if (data.ok) {
         notify.success(data.healed ? "Proxy test passed (tunnel restarted)" : "Proxy test passed");
       } else {
-        notify.error(data.healed ? "Tunnel restarted but proxy test still failed" : "Proxy test failed");
+        notify.error(data.diagnosis?.title || (data.healed ? "Tunnel restarted but proxy test still failed" : "Proxy test failed"));
       }
+      if (data.ok || !data.diagnosis) await Promise.all([fetchWarpStatus(), fetchTorStatus()]);
     } catch (error) {
       console.log("Error testing proxy pool:", error);
       notify.error("Failed to test proxy");
@@ -992,14 +1077,40 @@ export default function ProxyPoolsPage() {
                   {pool.type === "warp" && warpStatus && (
                     <p className="text-xs text-text-muted truncate">
                       WARP: {warpStatus.running ? "running" : "stopped"} · egress {warpStatus.lastIp || "…"} · {warpStatus.hops} hops
-                      {warpStatus.lastError ? ` · ${warpStatus.lastError}` : ""}
+                      {warpStatus.lastError && !warpStatus.diagnosis ? ` · ${warpStatus.lastError}` : ""}
                     </p>
                   )}
                   {pool.type === "tor" && torStatus && (
                     <p className="text-xs text-text-muted truncate">
                       Tor: {torStatus.running ? "running" : "stopped"} · egress {torStatus.lastIp || "…"} · {torStatus.hops} hops
-                      {torStatus.lastError ? ` · ${torStatus.lastError}` : ""}
+                      {torStatus.lastError && !torStatus.diagnosis ? ` · ${torStatus.lastError}` : ""}
                     </p>
+                  )}
+                  {pool.type === "warp" && !warpStatus?.running && warpStatus?.diagnosis && (
+                    <TunnelDiagnosisNote
+                      label="WARP"
+                      diagnosis={warpStatus.diagnosis}
+                      onRecover={handleWarpRecover}
+                      recovering={warpRecovering}
+                    />
+                  )}
+                  {pool.type === "tor" && !torStatus?.running && torStatus?.diagnosis && (
+                    <TunnelDiagnosisNote
+                      label="Tor"
+                      diagnosis={torStatus.diagnosis}
+                      onRecover={handleTorRecover}
+                      recovering={torRecovering}
+                    />
+                  )}
+                  {(pool.type === "warp" || pool.type === "tor")
+                    && testDiagnosis[pool.id]
+                    && !(pool.type === "warp" ? warpStatus?.diagnosis : torStatus?.diagnosis) && (
+                    <TunnelDiagnosisNote
+                      label={pool.type === "warp" ? "WARP" : "Tor"}
+                      diagnosis={testDiagnosis[pool.id]}
+                      onRecover={pool.type === "warp" ? handleWarpRecover : handleTorRecover}
+                      recovering={pool.type === "warp" ? warpRecovering : torRecovering}
+                    />
                   )}
                   <p className="text-[11px] text-text-muted mt-1">
                     Last tested: {formatDateTime(pool.lastTestedAt)}

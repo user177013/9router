@@ -46,6 +46,10 @@ export async function POST(request, { params }) {
     }
 
     let testProxyUrlValue = proxyPool.proxyUrl;
+    // Engine start failures carry a root-cause diagnosis; surface it instead of
+    // letting the subsequent proxy dial produce a misleading ECONNREFUSED.
+    let engineDiagnosis = null;
+    let engineStartError = null;
     if (proxyPool.type === "warp") {
       // The stored WARP URL is just a pool marker. After a blue-green hop the
       // live tunnel may have moved to the sibling slot, so test the active URL
@@ -58,7 +62,10 @@ export async function POST(request, { params }) {
         if (await ensureStarted()) {
           testProxyUrlValue = getActiveWarpUrl();
         } else {
-          console.error(`[proxy-pool-test] WARP engine not running: ${getStatus()?.lastError || "tunnel not ready"}`);
+          const status = getStatus();
+          engineDiagnosis = status?.diagnosis || null;
+          engineStartError = status?.lastError || null;
+          console.error(`[proxy-pool-test] WARP engine not running: ${engineStartError || "tunnel not ready"}`);
         }
       } catch (e) {
         console.error(`[proxy-pool-test] WARP engine start failed: ${e?.message || e}`);
@@ -71,7 +78,10 @@ export async function POST(request, { params }) {
         if (await ensureStarted()) {
           testProxyUrlValue = getActiveTorUrl();
         } else {
-          console.error(`[proxy-pool-test] Tor engine not running: ${getStatus()?.lastError || "tunnel not ready"}`);
+          const status = getStatus();
+          engineDiagnosis = status?.diagnosis || null;
+          engineStartError = status?.lastError || null;
+          console.error(`[proxy-pool-test] Tor engine not running: ${engineStartError || "tunnel not ready"}`);
         }
       } catch (e) {
         console.error(`[proxy-pool-test] Tor engine start failed: ${e?.message || e}`);
@@ -107,10 +117,18 @@ export async function POST(request, { params }) {
     }
     const now = new Date().toISOString();
 
+    // The engine's own diagnosis explains why the tunnel is down; the dial
+    // error afterwards is only a symptom of that.
+    const lastError = result.ok
+      ? null
+      : (engineDiagnosis?.title
+        ? `${engineDiagnosis.title}${engineDiagnosis.detail ? `: ${engineDiagnosis.detail}` : ""}`
+        : (engineStartError || result.error || `Proxy test failed with status ${result.status}`));
+
     await updateProxyPool(id, {
       testStatus: result.ok ? "active" : "error",
       lastTestedAt: now,
-      lastError: result.ok ? null : (result.error || `Proxy test failed with status ${result.status}`),
+      lastError,
       isActive: result.ok,
     });
 
@@ -118,7 +136,8 @@ export async function POST(request, { params }) {
       ok: result.ok,
       status: result.status,
       statusText: result.statusText || null,
-      error: result.error || null,
+      error: result.ok ? null : (engineDiagnosis?.title || result.error || null),
+      diagnosis: result.ok ? null : (engineDiagnosis || null),
       elapsedMs: result.elapsedMs || 0,
       healed,
       testedAt: now,

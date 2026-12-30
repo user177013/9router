@@ -160,3 +160,32 @@ export function parseBootstrapProgress(replyLines = []) {
   }
   return null;
 }
+
+/**
+ * Extract the full bootstrap phase from a GETINFO reply.
+ *
+ * Preconditions: `replyLines` is a control reply array (may be empty).
+ * Postconditions: returns { progress, tag, summary, warning, reason,
+ *   recommendation } with null for absent fields, or null when the reply has no
+ *   bootstrap phase. Tor formats the value as "NOTICE BOOTSTRAP
+ *   PROGRESS=73 TAG=circuit_create SUMMARY=\"...\" [WARNING=\"...\"] [REASON=...]".
+ */
+export function parseBootstrapPhase(replyLines = []) {
+  const line = replyLines.find((entry) => /BOOTSTRAP\b/.test(entry));
+  if (!line) return null;
+  const field = (name) => {
+    const quoted = new RegExp(`(?:^|\\s)${name}="([^"]*)"`).exec(line);
+    if (quoted) return quoted[1];
+    const plain = new RegExp(`(?:^|\\s)${name}=([^\\s"]+)`).exec(line);
+    return plain ? plain[1] : null;
+  };
+  const progress = Number(field("PROGRESS"));
+  return {
+    progress: Number.isFinite(progress) ? progress : null,
+    tag: field("TAG"),
+    summary: field("SUMMARY"),
+    warning: field("WARNING"),
+    reason: field("REASON"),
+    recommendation: field("RECOMMENDATION"),
+  };
+}

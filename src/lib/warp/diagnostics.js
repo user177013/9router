@@ -43,6 +43,16 @@ export function createWarpDiagnosticRecord(event, error, context = {}) {
   if (context.stderr) {
     response.stderr = redactSensitiveValues(context.stderr).slice(-2048);
   }
+  const diagnosis = context.diagnosis || (error && typeof error === "object" ? error.diagnosis : null);
+  if (diagnosis) {
+    response.diagnosis = {
+      cause: diagnosis.cause,
+      title: diagnosis.title,
+      detail: diagnosis.detail,
+      remedy: diagnosis.remedy,
+      recoverable: diagnosis.recoverable === true,
+    };
+  }
 
   return {
     provider: "warp",

@@ -15,14 +15,23 @@ import fs from "node:fs";
 import path from "node:path";
 import { getDataDir } from "../dataDir.js";
 import { createWarpDiagnosticRecord, isWarpTransportError } from "./diagnostics.js";
+import {
+  diagnoseBinaryMissing,
+  diagnosePermission,
+  diagnosePortInUse,
+  diagnoseWarpReadiness,
+  diagnoseWgcfFailure,
+  diagnosisError,
+  findFreePorts,
+  formatDiagnosis,
+  summarizeDiagnosis,
+  waitForPortFree,
+} from "../network/tunnelDiagnosis.js";
 
 export { isWarpTransportError };
 
 // 40000 is WARP's own local-proxy default (warp-svc) — must not collide.
-const PROXY_PORT = Number(process.env.WARP_PROXY_PORT) > 0 ? Number(process.env.WARP_PROXY_PORT) : 42901;
-// The two slots of the blue-green pair. The identity being cut over to is always
-// the *other* slot, so the active tunnel is never killed mid-hop.
-const PORTS = [PROXY_PORT, PROXY_PORT + 1];
+const DEFAULT_PROXY_PORT = Number(process.env.WARP_PROXY_PORT) > 0 ? Number(process.env.WARP_PROXY_PORT) : 42901;
 const TRACE_URL = "https://www.cloudflare.com/cdn-cgi/trace";
 const READY_TIMEOUT_MS = 25 * 1000;
 const HOP_COOLDOWN_MS = 45 * 1000;
@@ -39,14 +48,18 @@ const PROFILE_CONF = path.join(dir, "wgcf-profile.conf");
 
 // In-memory state, like connectionProxy's rotation state (resets on restart).
 // The active slot is what new traffic follows; the other slot may be draining.
+// `basePort` is the first slot of the blue-green pair; a detected port conflict
+// moves it (and the pair with it) so the engine can recover without manual setup.
 const state = {
-  activePort: PORTS[0],
-  tunnels: new Map(),     // port -> { child, startedAt }
+  basePort: DEFAULT_PROXY_PORT,
+  activePort: DEFAULT_PROXY_PORT,
+  tunnels: new Map(),     // port -> { child, startedAt, stderr, exit }
   refs: new Map(),        // port -> in-flight request count
   hops: 0,
   lastHopAt: 0,
   lastIp: null,
   lastError: null,
+  lastDiagnosis: null,    // diagnosis record for the most recent startup failure
   starting: null,
   healing: null,          // in-flight heal restart promise (resolves bool) or null
   lastHealAt: 0,
@@ -100,10 +113,18 @@ function urlFor(port) {
   return `http://127.0.0.1:${port}`;
 }
 
+// The two slots of the blue-green pair. The identity being cut over to is
+// always the *other* slot, so the active tunnel is never killed mid-hop.
+function slotPorts() {
+  return [state.basePort, state.basePort + 1];
+}
+
 // One conf per slot so each wireproxy binds its own port and can be killed
-// independently without disturbing the sibling slot.
+// independently without disturbing the sibling slot. Keyed by the actual port
+// (not slot letter) so a relocated pair never collides with a draining tunnel
+// that still owns the old A/B file name.
 function confPathFor(port) {
-  return path.join(dir, `wireproxy-${port === PORTS[0] ? "A" : "B"}.conf`);
+  return path.join(dir, `wireproxy-${port}.conf`);
 }
 
 // Binary locations: env override first, then <DATA_DIR>/warp/bin (what
@@ -137,10 +158,12 @@ async function ensureRuntime() {
   wgcf = findBin("wgcf");
   wireproxy = findBin("wireproxy");
   if (!wgcf || !wireproxy) {
-    throw new Error(
-      `wgcf/wireproxy binaries not found in ${binDir} — auto-install failed or unsupported platform; ` +
-      `run \`9router warp setup\` in a terminal on this host (or set WARP_WGCF_PATH / WARP_WIREPROXY_PATH)`
-    );
+    const diagnosis = diagnoseBinaryMissing("warp", {
+      binDir,
+      setupCommand: "9router warp setup",
+      envVars: "WARP_WGCF_PATH / WARP_WIREPROXY_PATH",
+    });
+    throwDiagnosis(diagnosis);
   }
   return { wgcf, wireproxy };
 }
@@ -162,34 +185,44 @@ function run(bin, args, timeoutMs = 60 * 1000) {
 }
 
 // Egress identity as seen by the internet: fetch the Cloudflare trace through
-// the given slot's wireproxy HTTP proxy. Returns null while that slot is not ready.
+// the given slot's wireproxy HTTP proxy. Returns the parsed trace even when
+// WARP is off — readiness decides what counts as ready, and the diagnosis path
+// needs to tell "trace answered, WARP not engaged" apart from "trace failed".
 async function warpTrace(port) {
   const { ProxyAgent, request } = await import("undici");
   const dispatcher = new ProxyAgent(urlFor(port));
   const res = await request(TRACE_URL, { dispatcher, headersTimeout: 8000, bodyTimeout: 8000 });
   const text = await res.body.text();
   const kv = Object.fromEntries(text.split("\n").map((l) => l.split("=")).filter((p) => p.length === 2));
-  return kv.warp === "on" || kv.warp === "plus" ? { ip: kv.ip || null, warp: kv.warp } : null;
+  return { ip: kv.ip || null, warp: kv.warp || "off" };
 }
 
-async function waitReady(port, deadlineMs = READY_TIMEOUT_MS) {
+// Postconditions: resolves { ready, exited, lastError, lastTrace } and never
+// rejects. `tunnel` is the exact child record spawned for this boot, so a
+// foreign listener on the same port can never fake readiness.
+async function waitReady(port, deadlineMs = READY_TIMEOUT_MS, tunnel = null) {
   const deadline = Date.now() + deadlineMs;
   let lastProbeError = null;
+  let lastTrace = null;
   while (Date.now() < deadline) {
     // Our child for this slot exiting mid-wait (e.g. port already bound by
     // another process) must fail fast, not ride a foreign listener to fake success.
-    if (!state.tunnels.has(port)) return null;
+    if (tunnel ? state.tunnels.get(port) !== tunnel : !state.tunnels.has(port)) {
+      return { ready: false, exited: true, lastError: lastProbeError, lastTrace };
+    }
     try {
       const trace = await warpTrace(port);
-      if (trace) return trace;
+      lastTrace = trace;
+      if (trace.warp === "on" || trace.warp === "plus") {
+        return { ready: true, trace, lastError: null, lastTrace };
+      }
       lastProbeError = null;
     } catch (error) {
       lastProbeError = error;
     }
     await new Promise((r) => setTimeout(r, 1000));
   }
-  if (lastProbeError) throw lastProbeError;
-  return null;
+  return { ready: false, exited: false, lastError: lastProbeError, lastTrace };
 }
 
 // wgcf needs one Address line per family; its profile already carries both.
@@ -197,9 +230,26 @@ function writeWireproxyConf(port) {
   fs.writeFileSync(confPathFor(port), `WGConfig = ${PROFILE_CONF}\n\n[http]\nBindAddress = 127.0.0.1:${port}\n`);
 }
 
+// Move both slots to a free consecutive port pair. Only called when the active
+// slot failed with a port conflict and no tunnel is serving traffic on it;
+// currently-registered sibling tunnels are excluded so a draining stream is
+// never cut (it gets reaped by the normal retire path after the move).
+// Returns false when no free pair exists.
+async function relocateToFreePorts() {
+  const occupied = [...state.tunnels.keys()];
+  const pair = await findFreePorts(DEFAULT_PROXY_PORT, { count: 2, exclude: occupied });
+  if (!pair) return false;
+  const previous = slotPorts();
+  stopChild(state.activePort);
+  state.basePort = pair[0];
+  state.activePort = pair[0];
+  log("RECOVER", `relocated WARP slots ${previous.join("/")} → ${pair.join("/")}`);
+  return true;
+}
+
 function spawnChild(port, wireproxy) {
   const child = spawn(wireproxy, ["-c", confPathFor(port), "-s"], { cwd: dir, windowsHide: true, stdio: ["ignore", "ignore", "pipe"] });
-  const tunnel = { child, startedAt: new Date().toISOString(), stderr: "" };
+  const tunnel = { child, startedAt: new Date().toISOString(), stderr: "", exit: null };
   child.stderr?.setEncoding("utf8");
   child.stderr?.on("data", (chunk) => {
     tunnel.stderr = `${tunnel.stderr}${chunk}`.slice(-MAX_STDERR_CHARS);
@@ -207,12 +257,14 @@ function spawnChild(port, wireproxy) {
   child.on("error", (error) => {
     const current = state.tunnels.get(port);
     if (!current || current.child !== child) return;
+    tunnel.exit = { error, code: error?.code ?? null, signal: null, stderr: stderrTail(tunnel.stderr) };
     state.tunnels.delete(port);
     logWarpDiagnostic("WIREPROXY_SPAWN", error, { port, stderr: stderrTail(tunnel.stderr) });
   });
   child.on("close", (code, signal) => {
     const t = state.tunnels.get(port);
     if (!t || t.child !== child) return;
+    tunnel.exit = { code, signal, stderr: stderrTail(tunnel.stderr) };
     state.tunnels.delete(port);
     logWarpDiagnostic("WIREPROXY_EXIT", `wireproxy[${port}] exited (code=${code ?? "?"} signal=${signal ?? "-"})`, {
       port,
@@ -225,7 +277,7 @@ function spawnChild(port, wireproxy) {
     if (port === state.activePort) scheduleRestart(port);
   });
   state.tunnels.set(port, tunnel);
-  return child;
+  return tunnel;
 }
 
 function stopChild(port) {
@@ -243,9 +295,13 @@ function scheduleRestart(port) {
     restartTimers.delete(port);
     if (port !== state.activePort || state.starting || state.tunnels.has(port)) return;
     try {
-      await start(port);
+      await startActiveWithRecovery();
     } catch (e) {
-      logWarpDiagnostic("RESTART", `auto-restart [${port}] failed: ${String(e.message || e)}`, { port, code: e.code });
+      logWarpDiagnostic("RESTART", `auto-restart [${port}] failed: ${String(e.message || e)}`, {
+        port,
+        code: e.code,
+        diagnosis: e.diagnosis || state.lastDiagnosis,
+      });
     }
   }, RESTART_DELAY_MS);
   restartTimers.set(port, timer);
@@ -255,31 +311,38 @@ function scheduleRestart(port) {
 // A crashed/restarted 9router leaves a wireproxy orphaned and still bound to a
 // slot's port, which would make every later start silently serve the OLD
 // identity. Kill only processes whose command line carries THIS slot's conf,
-// so any sibling slot (and any foreign wireproxy) survives.
+// so any sibling slot (and any foreign wireproxy) survives. The legacy A/B
+// conf names are matched too so an orphan from an older 9router is reaped
+// instead of triggering a needless port relocation after upgrade.
 async function killStaleWireproxy(port) {
   if (/['";`$]/.test(dir)) return; // odd data dir → skip rather than inject
-  const conf = confPathFor(port);
+  const confs = [confPathFor(port)];
+  // Legacy slot-letter conf names only ever belonged to the default port pair.
+  if (port === DEFAULT_PROXY_PORT) confs.push(path.join(dir, "wireproxy-A.conf"));
+  if (port === DEFAULT_PROXY_PORT + 1) confs.push(path.join(dir, "wireproxy-B.conf"));
   try {
     const { execFile } = await import("node:child_process");
-    if (process.platform === "win32") {
-      await new Promise((resolve) => {
-        execFile(
-          "powershell",
-          [
-            "-NoProfile",
-            "-Command",
-            `Get-CimInstance Win32_Process -Filter "Name='wireproxy.exe'" | ` +
-              `Where-Object { $_.CommandLine -like '*${conf}*' } | ` +
-              `ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
-          ],
-          { windowsHide: true },
-          () => resolve()
-        );
-      });
-    } else {
-      await new Promise((resolve) => {
-        execFile("pkill", ["-f", conf], () => resolve());
-      });
+    for (const conf of confs) {
+      if (process.platform === "win32") {
+        await new Promise((resolve) => {
+          execFile(
+            "powershell",
+            [
+              "-NoProfile",
+              "-Command",
+              `Get-CimInstance Win32_Process -Filter "Name='wireproxy.exe'" | ` +
+                `Where-Object { $_.CommandLine -like '*${conf}*' } | ` +
+                `ForEach-Object { Stop-Process -Id $_.ProcessId -Force }`,
+            ],
+            { windowsHide: true },
+            () => resolve()
+          );
+        });
+      } else {
+        await new Promise((resolve) => {
+          execFile("pkill", ["-f", conf], () => resolve());
+        });
+      }
     }
   } catch { }
 }
@@ -314,29 +377,49 @@ async function generateProfile() {
   return { ok: true };
 }
 
+function throwDiagnosis(diagnosis) {
+  state.lastDiagnosis = diagnosis;
+  throw diagnosisError(diagnosis);
+}
+
 // Bring a tunnel up on a slot using whatever identity is currently on disk.
 // (No registration here — the caller decides whether to rotate the identity first.)
 async function bootTunnel(port) {
   const { wireproxy } = await ensureRuntime();
   writeWireproxyConf(port);
   await killStaleWireproxy(port);
-  spawnChild(port, wireproxy);
-  let trace;
-  try {
-    trace = await waitReady(port);
-  } catch (error) {
-    stopChild(port);
-    logWarpDiagnostic("READINESS", error, { port, code: error.code });
-    throw new Error(`WARP readiness probe failed: ${error.message || error}`);
-  }
-  if (!trace) {
-    stopChild(port);
-    const error = new Error(`wireproxy tunnel not ready within ${READY_TIMEOUT_MS / 1000}s (port ${port} in use? network blocked?)`);
-    logWarpDiagnostic("READINESS", error, { port });
+  // Probe after the stale-child reap: wireproxy runs with -s and prints nothing
+  // about a failed bind, so a busy port has to be detected before spawning.
+  const portState = await waitForPortFree(port, { timeoutMs: 2500 });
+  if (portState === "in-use" || portState === "permission") {
+    const diagnosis = portState === "in-use"
+      ? diagnosePortInUse("warp", [port], { envVar: "WARP_PROXY_PORT" })
+      : diagnosePermission("warp", port);
+    const error = diagnosisError(diagnosis);
+    logWarpDiagnostic("READINESS", error, { port, diagnosis });
+    state.lastDiagnosis = diagnosis;
     throw error;
   }
+  const tunnel = spawnChild(port, wireproxy);
+  const outcome = await waitReady(port, READY_TIMEOUT_MS, tunnel);
+  if (!outcome.ready) {
+    const exit = tunnel.exit;
+    stopChild(port);
+    const diagnosis = diagnoseWarpReadiness({
+      port,
+      timeoutSeconds: Math.round(READY_TIMEOUT_MS / 1000),
+      outcome,
+      exit,
+    });
+    const error = diagnosisError(diagnosis);
+    logWarpDiagnostic("READINESS", error, { port, code: exit?.code ?? error.code, diagnosis });
+    state.lastDiagnosis = diagnosis;
+    throw error;
+  }
+  const trace = outcome.trace;
   state.lastIp = trace.ip;
   state.lastError = null;
+  state.lastDiagnosis = null;
   // A boot on the *active* slot replaces whatever identity is serving new
   // traffic; a boot on the inactive slot during a hop must not move the
   // active identity until the cutover below decides to keep it.
@@ -360,13 +443,31 @@ function noteActiveEgress(ip) {
 async function start(port) {
   if (!fs.existsSync(ACCOUNT_TOML)) {
     const reg = await registerNewAccount();
-    if (!reg.ok) throw new Error(`WARP registration failed: ${reg.error}`);
+    if (!reg.ok) throwDiagnosis(diagnoseWgcfFailure("register", reg.error));
   }
   if (!fs.existsSync(PROFILE_CONF)) {
     const gen = await generateProfile();
-    if (!gen.ok) throw new Error(`WARP profile generation failed: ${gen.error}`);
+    if (!gen.ok) throwDiagnosis(diagnoseWgcfFailure("generate", gen.error));
   }
   return await bootTunnel(port);
+}
+
+// Boot the active slot, auto-relocating once when the failure is a port
+// conflict. Returns true on a live tunnel; throws the diagnosis otherwise.
+async function startActiveWithRecovery() {
+  try {
+    await start(state.activePort);
+    return true;
+  } catch (e) {
+    const diagnosis = e?.diagnosis || state.lastDiagnosis;
+    if (diagnosis?.action !== "relocate_port") throw e;
+    log("RECOVER", `active slot failed with port conflict — relocating and retrying`);
+    if (!(await relocateToFreePorts())) {
+      throwDiagnosis(diagnosis);
+    }
+    await start(state.activePort);
+    return true;
+  }
 }
 
 // Single-flight so concurrent pool resolutions don't spawn two active tunnels.
@@ -376,11 +477,15 @@ export async function ensureStarted() {
   if (state.healing && (await state.healing) && state.tunnels.has(state.activePort)) return true;
   if (state.tunnels.has(state.activePort)) return true;
   if (state.starting) return await state.starting;
-  state.starting = start(state.activePort)
+  state.starting = startActiveWithRecovery()
     .then(() => true)
     .catch((e) => {
       state.lastError = String(e.message || e);
-      logWarpDiagnostic("START", `failed: ${state.lastError}`, { port: state.activePort, code: e.code });
+      logWarpDiagnostic("START", `failed: ${state.lastError}`, {
+        port: state.activePort,
+        code: e.code,
+        diagnosis: e.diagnosis || state.lastDiagnosis,
+      });
       return false;
     })
     .finally(() => { state.starting = null; });
@@ -417,12 +522,16 @@ export function healWarpAfterTransportFailure(port) {
   stopChild(port);
   state.healing = (async () => {
     try {
-      await start(port);
-      log("HEAL", `tunnel[${port}] restarted after transport failure | egress ${state.lastIp}`);
+      await startActiveWithRecovery();
+      log("HEAL", `tunnel[${state.activePort}] restarted after transport failure | egress ${state.lastIp}`);
       return true;
     } catch (e) {
       state.lastError = String(e.message || e);
-      logWarpDiagnostic("HEAL_RESTART", `heal restart [${port}] failed: ${state.lastError}`, { port, code: e.code });
+      logWarpDiagnostic("HEAL_RESTART", `heal restart [${port}] failed: ${state.lastError}`, {
+        port,
+        code: e.code,
+        diagnosis: e.diagnosis || state.lastDiagnosis,
+      });
       return false;
     } finally {
       state.healing = null;
@@ -461,7 +570,7 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
   state.lastHopAt = Date.now();
 
   const oldPort = state.activePort;
-  const newPort = PORTS[1 - PORTS.indexOf(oldPort)];
+  const newPort = slotPorts()[1 - slotPorts().indexOf(oldPort)];
   // Free the target slot in case a sibling is still draining on it; otherwise
   // the bind below would hit EADDRINUSE. This is the one (rare) case where a
   // back-to-back hop within the drain window can cut an old in-flight stream.
@@ -473,15 +582,17 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
   for (let attempt = 1; attempt <= 3; attempt++) {
     const reg = await registerNewAccount();
     if (!reg.ok) {
-      last = { ok: false, error: reg.error };
-      logWarpDiagnostic("HOP_REGISTRATION", reg.error, { port: newPort, attempt });
+      const diagnosis = diagnoseWgcfFailure("register", reg.error);
+      last = { ok: false, error: reg.error, diagnosis: summarizeDiagnosis(diagnosis) };
+      logWarpDiagnostic("HOP_REGISTRATION", reg.error, { port: newPort, attempt, diagnosis });
       break;
     }
 
     const gen = await generateProfile();
     if (!gen.ok) {
-      last = { ok: false, error: gen.error };
-      logWarpDiagnostic("HOP_PROFILE", gen.error, { port: newPort, attempt });
+      const diagnosis = diagnoseWgcfFailure("generate", gen.error);
+      last = { ok: false, error: gen.error, diagnosis: summarizeDiagnosis(diagnosis) };
+      logWarpDiagnostic("HOP_PROFILE", gen.error, { port: newPort, attempt, diagnosis });
       break;
     }
 
@@ -489,8 +600,9 @@ export async function hop({ force = false, cooldownMs = HOP_COOLDOWN_MS } = {}) 
     try {
       trace = await bootTunnel(newPort);
     } catch (e) {
-      last = { ok: false, error: String(e.message || e) };
-      logWarpDiagnostic("HOP_TUNNEL", last.error, { port: newPort, attempt, code: e.code });
+      const diagnosis = e.diagnosis || state.lastDiagnosis || null;
+      last = { ok: false, error: String(e.message || e), diagnosis: summarizeDiagnosis(diagnosis) };
+      logWarpDiagnostic("HOP_TUNNEL", last.error, { port: newPort, attempt, code: e.code, diagnosis });
       break;
     }
 
@@ -598,7 +710,7 @@ export async function activeWarpPortFor(credentials) {
 }
 
 export async function stop() {
-  for (const port of PORTS) stopChild(port);
+  for (const port of slotPorts()) stopChild(port);
   for (const t of restartTimers.values()) clearTimeout(t);
   for (const t of retireTimers.values()) clearTimeout(t);
   restartTimers.clear();
@@ -626,10 +738,29 @@ export function getStatus() {
     lastHealAt: state.lastHealAt ? new Date(state.lastHealAt).toISOString() : null,
     lastIp: state.lastIp,
     lastError: state.lastError,
+    diagnosis: summarizeDiagnosis(state.lastDiagnosis),
     identitySeq: state.identitySeq,
     identitySince: state.activeSince,
     dataDir: dir,
   };
+}
+
+/**
+ * On-demand fix for the dashboard: clear the last failure, start the active
+ * slot (with port relocation), and report the result.
+ *
+ * Postconditions: resolves { ok: true, ip, port } on a live tunnel, or
+ *   { ok: false, error, diagnosis } with the root-cause diagnosis. Never rejects.
+ */
+export async function recover() {
+  state.lastDiagnosis = null;
+  state.lastError = null;
+  const ok = await ensureStarted();
+  if (ok) {
+    return { ok: true, ip: state.lastIp, port: state.activePort };
+  }
+  const diagnosis = state.lastDiagnosis || diagnoseWarpReadiness({ port: state.activePort });
+  return { ok: false, error: state.lastError || formatDiagnosis(diagnosis), diagnosis: summarizeDiagnosis(diagnosis) };
 }
 
 // Errors that a fresh /64 can plausibly fix. 429 covers OpenCode Free's

@@ -37,6 +37,14 @@ export function isStaleSocketError(error) {
   return STALE_SOCKET_ERROR_SUBSTRINGS.some((sub) => msg.includes(sub));
 }
 
+// Failures that prove the request never left: DNS, connect, a bad certificate, or a proxy that
+// refused the tunnel. After any other failure the upstream may already hold the request.
+function isUnsentError(error) {
+  const cause = error?.cause || error;
+  return isTlsCertError(error)
+    || NON_STALE_SOCKET_ERROR_CODES.has(cause?.code)
+    || String(cause?.cause?.message).includes("when HTTP Tunneling");
+}
 /** Describe how a request left: proxy host (no credentials) + transport proof. */
 function routeDescriptor(proxyUrl, transport, verified) {
   return {
@@ -536,7 +544,11 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
   const connectionProxyUrl = resolveConnectionProxyUrl(targetUrl, proxyOptions);
   const envProxyUrl = connectionProxyUrl ? null : normalizeProxyUrl(getEnvProxyUrl(targetUrl));
   const proxyUrl = connectionProxyUrl || envProxyUrl;
-  const forceFreshSocket = proxyOptions?.forceFreshSocket === true || options?.forceFreshSocket === true;
+  // options.noReplay: the request starts something billable, so it is sent once: on its own
+  // connection (no dead pooled socket to recover from), and never again directly after a
+  // proxy may have delivered it.
+  const noReplay = options?.noReplay === true;
+  const forceFreshSocket = noReplay || proxyOptions?.forceFreshSocket === true || options?.forceFreshSocket === true;
 
   // Protocol adapters that own their transport (wreq-js TLS impersonation)
   // cannot use an undici dispatcher: they must drive the proxy themselves.
@@ -592,6 +604,7 @@ export async function proxyAwareFetch(url, options = {}, proxyOptions = null) {
       if (proxyOptions?.strictProxy === true) {
         throw new Error(`[ProxyFetch] Proxy required but failed (strictProxy=true): ${proxyError.message}`);
       }
+      if (noReplay && !isUnsentError(proxyError)) throw proxyError;
       console.warn(`[ProxyFetch] Proxy failed, falling back to direct: ${proxyError.message}`);
       return attachRoute(await fetchWithTlsFallback(url, options, null, forceFreshSocket), routeDescriptor(null, "direct-fallback", false));
     }

@@ -86,11 +86,12 @@ export { extractCodexAccountInfo, fetchKiroProfileArn };
 export function getProvider(name) {
   // Legacy kimi-coding → kimi (dual-auth merge)
   const key = name === "kimi-coding" ? "kimi" : name;
-  const provider = PROVIDERS[key];
-  if (!provider) {
-    throw new Error(`Unknown provider: ${name}`);
+  if (!Object.hasOwn(PROVIDERS, key)) {
+    const error = new Error(`Unknown provider: ${name}`);
+    error.code = "UNKNOWN_PROVIDER";
+    throw error;
   }
-  return provider;
+  return PROVIDERS[key];
 }
 
 /**

@@ -288,6 +288,11 @@ function modelKind(model) {
   return MODEL_TYPE_TO_KIND[k] || LLM_KIND;
 }
 
+// Chat models flagged `imageGen` in the registry also serve /v1/images/generations.
+function isListedAsImage(model, kindFilter) {
+  return model?.imageGen === true && kindFilter.includes("image");
+}
+
 // For dynamic/unknown model IDs (compatible providers, alias map, custom models)
 // fall back to provider-level kind matching when per-model type is unavailable.
 function inferKindFromUnknownModelId(modelId) {
@@ -486,6 +491,7 @@ export async function buildModelsList(kindFilter, options = {}) {
     const staticModelKindById = new Map(
       providerModels.map((m) => [m.id, modelKind(m)])
     );
+    const staticModelById = new Map(providerModels.map((m) => [m.id, m]));
     let liveModelKindById = new Map();
     let liveMetadataById = new Map();
     let liveById = new Map();
@@ -612,7 +618,8 @@ export async function buildModelsList(kindFilter, options = {}) {
       const kind = customKind || liveKind || staticKind || inferKindFromUnknownModelId(modelId);
       // imageToText custom models stay in the LLM list (vision-capable chat models)
       const allowAsLlm = kind === "imageToText" && kindFilter.includes(LLM_KIND);
-      if (!kindFilter.includes(kind) && !allowAsLlm) continue;
+      const allowAsImage = isListedAsImage(staticModelById.get(modelId), kindFilter);
+      if (!kindFilter.includes(kind) && !allowAsLlm && !allowAsImage) continue;
       if (isDisabled(outputAlias, modelId) || isDisabled(staticAlias, modelId) || isDisabled(providerId, modelId)) continue;
 
       const model = {

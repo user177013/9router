@@ -177,7 +177,7 @@ export async function GET(request, { params }) {
       // Fallback follows the origin this request reached the server on instead
       // of a hardcoded localhost port.
       const redirectUri = searchParams.get("redirect_uri") || `${resolveRequestOrigin(request)}/callback`;
-      // Collect provider-specific meta params (e.g. gitlab passes baseUrl, clientId, clientSecret)
+      // Collect provider-specific metadata.
       const reservedParams = new Set(["redirect_uri"]);
       const meta = {};
       searchParams.forEach((value, key) => { if (!reservedParams.has(key)) meta[key] = value; });

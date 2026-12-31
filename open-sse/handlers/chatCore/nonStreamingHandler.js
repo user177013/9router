@@ -16,6 +16,7 @@ import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
 import { extractResponseModel } from "../../utils/streamHelpers.js";
 import { RESPONSES_NAMESPACES } from "../../translator/schema/blocks.js";
 import { applyReasoningVisibility } from "../../utils/reasoningVisibility.js";
+import { liftReasoningAliases } from "../../translator/concerns/reasoning.js";
 
 // Deep-copy a parsed JSON body for the raw provider-response snapshot. Falls
 // back to a shallow copy if the value is not structured-cloneable.
@@ -331,6 +332,15 @@ async function readNonStreamingResponse({ providerResponse, provider, model, sou
 
   if (translatedResponse?.usage) {
     translatedResponse.usage = filterUsageForFormat(addBufferToUsage(translatedResponse.usage), sourceFormat);
+  }
+
+  // OpenCode Free emits thinking under vendor aliases (`reasoning`,
+  // `reasoning_details[]`). Lift them into reasoning_content before visibility
+  // decides, so an opt-out client still gets the field stripped.
+  if (provider === "opencode") {
+    for (const choice of translatedResponse?.choices || []) {
+      if (choice?.message) choice.message = liftReasoningAliases(choice.message);
+    }
   }
 
   // reasoning_content is kept by default; only an explicit opt-out drops it.

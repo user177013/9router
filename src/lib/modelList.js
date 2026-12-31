@@ -7,6 +7,8 @@ import { AI_MODELS } from "@/shared/constants/models";
 import { getProviderAlias, ALIAS_TO_ID } from "@/shared/constants/providers";
 import { getCapabilitiesForModel } from "open-sse/providers/capabilities.js";
 import { createDisabledModelCheck } from "@/shared/utils/disabledModels";
+import openCode from "open-sse/providers/registry/opencode.js";
+import { openCodeFreeLimits } from "@/app/api/providers/suggested-models/filters.js";
 
 // Build the model list with aliases, capability caps, and thinking levels.
 //
@@ -42,7 +44,11 @@ export async function buildModelList() {
       const providerAlias = getProviderAlias(m.provider) || m.provider;
       const routedModel = `${providerAlias}/${m.model}`;
       const live = liveModel(routedModel);
-      const c = live?.capabilities ?? getCapabilitiesForModel(m.provider, m.model);
+      const providerId = ALIAS_TO_ID[m.provider] || m.provider;
+      const c = {
+        ...(live?.capabilities ?? getCapabilitiesForModel(m.provider, m.model)),
+        ...(providerId === openCode.id ? openCodeFreeLimits(m.model, live?.metadata) : {}),
+      };
       const thinkingLevels = resolveCatalogThinkingLevels(m.provider, m.model, c, live?.metadata);
       return {
         ...m,
@@ -78,7 +84,12 @@ export async function buildModelList() {
     const fullModel = `${m.providerAlias}/${m.id}`;
     const providerId = ALIAS_TO_ID[m.providerAlias] || m.providerAlias;
     const live = liveModel(fullModel);
-    const c = { ...getCapabilitiesForModel(providerId, m.id), ...m.caps, ...live?.metadata.capabilities };
+    const c = {
+      ...getCapabilitiesForModel(providerId, m.id),
+      ...m.caps,
+      ...live?.metadata.capabilities,
+      ...(providerId === openCode.id ? openCodeFreeLimits(m.id, live?.metadata) : {}),
+    };
     const thinkingLevels = resolveCatalogThinkingLevels(providerId, m.id, c, live?.metadata);
     models.push({
       provider: m.providerAlias,

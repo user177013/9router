@@ -9,7 +9,7 @@ import { PROVIDERS } from "../../config/providers.js";
 import { buildRequestDetail, extractRequestConfig, saveUsageStats, formatDoneLine } from "./requestDetail.js";
 import { ROLE, RESPONSES_ITEM } from "../../translator/schema/index.js";
 import { responsesToolCalls } from "../../translator/index.js";
-import { extractReasoningText } from "../../translator/concerns/reasoning.js";
+import { extractReasoningText, liftReasoningAliases } from "../../translator/concerns/reasoning.js";
 import { applyReasoningVisibility } from "../../utils/reasoningVisibility.js";
 
 // Responses-API providers (e.g. codex) may emit SSE without content-type + use Responses output shape
@@ -358,6 +358,15 @@ async function readForcedSSE({ providerResponse, sourceFormat, targetFormat, pro
     // must not be left unable to account for its own token spend: a caller cannot tell
     // a 90%-cached request from a cheap one without this.
     if (usage && Object.keys(usage).length > 0) parsed.usage = usage;
+
+    // OpenCode Free emits thinking under vendor aliases (`reasoning`,
+    // `reasoning_details[]`). Lift them into reasoning_content before visibility
+    // decides, so an opt-out client still gets the field stripped.
+    if (provider === "opencode") {
+      for (const choice of parsed.choices || []) {
+        if (choice?.message) choice.message = liftReasoningAliases(choice.message);
+      }
+    }
 
     // reasoning_content is kept by default; only an explicit opt-out drops it.
     // Skip for Claude/Responses clients so openAICompletionToClaudeMessage /

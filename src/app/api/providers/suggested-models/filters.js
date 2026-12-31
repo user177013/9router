@@ -1,3 +1,5 @@
+import openCode from "open-sse/providers/registry/opencode.js";
+import { PROVIDER_CAPABILITIES } from "open-sse/providers/capabilities.js";
 import { normalizeNousFreeModels } from "open-sse/services/nous.js";
 
 // Free OpenCode models that don't use the "-free" id suffix
@@ -16,6 +18,21 @@ function opencodeCaps(m) {
   if (Array.isArray(input) && input.some((x) => String(x).startsWith("image/"))) caps.vision = true;
   if (m?.capabilities?.reasoning?.supported === true) caps.reasoning = true;
   return caps;
+}
+
+// Limits for an OpenCode Free model. A hand-verified PROVIDER_CAPABILITIES entry is
+// the gateway's own number, so it wins over the live/saved catalog, which can be
+// stale or omit limits entirely (catalog shapes vary: flat, nested under
+// `capabilities`, or `limit.context`/`limit.output`). Returns {} when neither limit
+// is known so callers can spread it unconditionally.
+export function openCodeFreeLimits(id, model) {
+  const verified = PROVIDER_CAPABILITIES[openCode.id]?.[id];
+  const contextWindow = verified?.contextWindow ?? model?.contextLength ?? model?.capabilities?.contextWindow ?? model?.limit?.context;
+  const maxOutput = verified?.maxOutput ?? model?.maxOutputTokens ?? model?.capabilities?.maxOutput ?? model?.limit?.output;
+  return {
+    ...(Number.isSafeInteger(contextWindow) && contextWindow > 0 && { contextWindow }),
+    ...(Number.isSafeInteger(maxOutput) && maxOutput > 0 && { maxOutput }),
+  };
 }
 
 export const FILTERS = {

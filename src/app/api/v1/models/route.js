@@ -28,6 +28,7 @@ import { updateProviderCredentials } from "@/sse/services/tokenRefresh";
 import { resolveConnectionProxyConfig } from "@/lib/network/connectionProxy";
 import { capabilitiesFromServiceKind, getCapabilitiesForModel, aggregateComboCapabilities } from "open-sse/providers/capabilities.js";
 import { getThinkingLevels } from "open-sse/providers/thinkingLevels.js";
+import { openCodeFreeLimits } from "@/app/api/providers/suggested-models/filters.js";
 import {
   getLiveModelCatalog, hasLiveModelCatalog, INTERNAL_MODELS_FETCH_HEADER,
   resolveCatalogCapabilities, resolveCatalogThinkingLevels,
@@ -658,6 +659,15 @@ export async function buildModelsList(kindFilter, options = {}) {
         } else {
           model.capabilities = { ...mergedCaps, ...metadataCaps };
         }
+      }
+      // Verified free-tier limits outrank both the live catalog and the static
+      // pattern table, so they are applied last, after every other caps merge.
+      if (providerId === "opencode" && kind === LLM_KIND) {
+        model.capabilities = {
+          ...(staticCaps || getCapabilitiesForModel(providerId, modelId)),
+          ...model.capabilities,
+          ...openCodeFreeLimits(modelId, liveModel),
+        };
       }
       // Token limits under the snake_case names the OpenAI/OpenRouter
       // convention uses. `capabilities.contextWindow` is camelCase and nested,
